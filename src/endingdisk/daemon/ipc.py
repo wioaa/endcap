@@ -288,6 +288,7 @@ def _advapi32():
         ctypes.POINTER(wintypes.LPVOID),
         ctypes.POINTER(wintypes.ULONG),
     ]
+    _ADVAPI32 = lib
     return lib
 
 
