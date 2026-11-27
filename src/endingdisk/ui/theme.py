@@ -263,6 +263,11 @@ QPushButton#Seg {{
     font-size: 8.4pt;
 }}
 QPushButton#Seg:hover {{ color: {p.text}; border-color: {p.border_strong}; }}
+QPushButton#Seg:disabled {{
+    color: {p.text_faint};
+    border-color: {p.border};
+    background: transparent;
+}}
 QPushButton#Seg:checked {{
     background: {p.accent_soft};
     border-color: {p.accent};

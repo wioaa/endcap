@@ -823,6 +823,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_primary(self) -> None:
         bar = self.action_bar
+        # 没有文件和盘就没有"文件区"可看：点了只会退回整盘，不如直接禁用。
+        self.region_btn.setEnabled(self._file is not None and self._volume is not None)
         if self._running:
             bar.set_primary("正在整理…", enabled=False)
             bar.set_running(True)
