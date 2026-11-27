@@ -1,0 +1,44 @@
+# testflow 配置 —— 见 tools/TESTFLOW.md
+#
+# 跑测试的唯一入口：python tools/testflow.py
+# 只读 summary 一行 + failures[].next，不要自己解读原始输出。
+
+[project]
+name = "endingdisk"
+report = ".testflow/last-run.json"
+
+[profiles.default]
+# 运行期间这些文件被改动，结论直接判 INVALID（成败都不作数）。
+watch = [
+  "src/**/*.py",
+  "tests/**/*.py",
+  "scripts/*.py",
+]
+
+artifacts = [
+  ".tmp/",
+]
+
+timeout = 900
+
+preflight = [
+  { type = "python", min = "3.11", name = "Python 3.11+" },
+  { type = "module", value = "pytest", name = "pytest" },
+  { type = "module", value = "PySide6", name = "PySide6", required = false },
+]
+
+inventory = { timeout = 120 }
+
+steps = [
+  { name = "pytest", command = ["{python}", "-m", "pytest", "-q", "--durations=5"], parser = "pytest", env = { PYTHONPATH = "src", PYTHONDONTWRITEBYTECODE = "1", QT_QPA_PLATFORM = "offscreen" } },
+  { name = "smoke", command = ["{python}", "scripts/smoke.py"], parser = "generic", env = { PYTHONPATH = "src", PYTHONDONTWRITEBYTECODE = "1", QT_QPA_PLATFORM = "offscreen" } },
+]
+
+# 只重跑上次失败的用例
+[profiles.lastfailed]
+watch = ["src/**/*.py", "tests/**/*.py"]
+artifacts = [".tmp/"]
+timeout = 900
+steps = [
+  { name = "pytest-lf", command = ["{python}", "-m", "pytest", "-q", "--lf"], parser = "pytest", env = { PYTHONPATH = "src", PYTHONDONTWRITEBYTECODE = "1", QT_QPA_PLATFORM = "offscreen" } },
+]
