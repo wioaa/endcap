@@ -28,6 +28,7 @@ from .fileprobe import FileProbeError, probe_file_with_volume
 from .freemap import FreeSpace
 from .planner import (
     BlockerSpan,
+    PlanError,
     PlanParams,
     already_optimal,
     choose_attempt,
@@ -202,9 +203,17 @@ class Analyzer:
             )
             if blockers.protected:
                 warnings.append(
-                    f"卷尾有 {len(blockers.protected)} 个受保护文件（系统/重解析点），"
-                    "清场档不会动它们；如果它们正好挡路，清场会判不可行。"
+                    f"卷尾有 {len(blockers.protected)} 个受保护文件（系统/重解析点），清场档不会动它们。"
                 )
+                if attempts[Tier.CLEAR].feasible:
+                    # 这些文件的簇还在窗口里，搬完 blocker 也凑不出完整空闲；
+                    # 与其让 make_plan 在自检时炸掉，不如现在就说清为什么不行。
+                    attempts[Tier.CLEAR] = replace(
+                        attempts[Tier.CLEAR],
+                        feasible=False,
+                        ops=(),
+                        reason="卷尾有受保护文件挡路（系统文件 / 重解析点），清场档不能动它们。",
+                    )
             if not blockers.complete:
                 warnings.append(f"挡路扫描不完整：{blockers.note}。清场结果可能不可靠。")
                 attempts[Tier.CLEAR] = replace(
@@ -216,11 +225,19 @@ class Analyzer:
         chosen_tier, tier_plan = choose_attempt(attempts, tier, params)
         plan: Plan | None = None
         if tier_plan is not None and tier_plan.feasible:
-            plan = make_plan(volume, file, tier_plan, free)
-        elif tier_plan is not None:
+            try:
+                plan = make_plan(volume, file, tier_plan, free)
+            except PlanError as exc:
+                attempts[tier_plan.tier] = replace(
+                    tier_plan, feasible=False, ops=(), reason=f"计划自检未通过：{exc}"
+                )
+                tier_plan = attempts[tier_plan.tier]
+                notes.append(tier_plan.reason)
+        if tier_plan is None:
+            if tier is Tier.AUTO:
+                notes.append("四个档位都不可行：卷尾附近没有可用空间，或文件太大。")
+        elif not tier_plan.feasible:
             notes.append(tier_plan.reason)
-        elif tier is Tier.AUTO:
-            notes.append("四个档位都不可行：卷尾附近没有可用空间，或文件太大。")
 
         return Analysis(
             volume=volume,

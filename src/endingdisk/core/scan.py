@@ -91,6 +91,11 @@ def scan_blockers(
                 continue
 
             seen += 1
+            if seen % 512 == 0 and time.monotonic() - started > time_limit_s:
+                complete = False
+                note = f"超过 {time_limit_s:.0f} 秒，只扫到一部分目录"
+                stack.clear()
+                break
             if on_progress is not None and seen % 2000 == 0:
                 on_progress(seen, entry.path)
             path = entry.path

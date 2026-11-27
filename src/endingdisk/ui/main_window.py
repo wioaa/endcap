@@ -506,6 +506,15 @@ class MainWindow(QMainWindow):
         self._plan = plan
         self.chart.set_attempt(attempt)
 
+        if plan is not None and not plan.ops:
+            # 已经单段贴尾：零操作计划，不是"没有方案"。
+            self._set_state(UiState.NO_PLAN)
+            self.control.set_progress(None)
+            self.control.set_status("无需搬迁", plan.notes[0] if plan.notes else "这个文件已经贴尾且连续")
+            self._update_summary(self._analysis, attempt, plan)
+            self._update_metrics(self._analysis, plan)
+            return
+
         if plan is not None and attempt is not None and attempt.feasible:
             self._set_state(UiState.PLANNED)
             est = estimate_seconds(plan)
@@ -788,6 +797,13 @@ class MainWindow(QMainWindow):
         )
 
     def _update_summary(self, analysis: Analysis | None, attempt: TierPlan | None, plan: Plan | None) -> None:
+        if analysis is not None and plan is not None and not plan.ops:
+            self.tier_chip.setText("—")
+            self.tier_chip.set_color(self._p.ok)
+            self.summary_title.setText("无需搬迁")
+            self.summary_detail.setText(plan.notes[0] if plan.notes else "文件已经单段贴尾。")
+            self.summary_risk.hide()
+            return
         if analysis is None or attempt is None:
             self.tier_chip.setText("—")
             self.tier_chip.set_color(self._p.text_faint)
@@ -912,7 +928,10 @@ class MainWindow(QMainWindow):
         self._cancel_workers()
         for worker in (self._analyze_worker, self._run_worker):
             if worker is not None and worker.isRunning():
-                worker.wait(1500)
+                # 位图读/单段搬簇都可能超过 1.5 秒；QThread 在运行中被销毁会直接崩。
+                if not worker.wait(5000):
+                    worker.terminate()
+                    worker.wait(1000)
         volume = self.volume_list.current
         self._settings.update(
             {

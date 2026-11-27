@@ -128,10 +128,11 @@ def check_target(file: FileInfo, volume: VolumeInfo) -> ProtectionVerdict:
             "小文件建议用整卷工具处理。",
         )
     if file.has_sparse:
+        # 整段搬 VCN [0, n) 时 n 是"已分配簇数"，洞会让 VCN 与簇数对不上，
+        # 搬完可能漏掉文件尾部。与其猜，不如明确拒绝。
         return ProtectionVerdict(
-            True,
-            "",
-            "文件含稀疏洞（未分配区间）。本工具只移动已分配的簇，空洞保持原样；"
-            "分段档位对这种文件不开放。",
+            False,
+            "文件含稀疏洞（未分配区间）。整段搬簇按 VCN 覆盖校验，洞会让"
+            "\"段数\"与\"簇数\"对不上，可能漏搬尾部数据；本工具只处理每个簇都已分配的文件。",
         )
     return ProtectionVerdict(True)

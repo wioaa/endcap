@@ -479,19 +479,21 @@ def _alloc_split(
     """在 ``[0, max_start)`` 内按从低到高分配 ``need`` 簇，允许拆成多段。"""
     out: list[tuple[int, int]] = []
     remaining = need
-    for ext in list(free.items):
-        if ext.start >= max_start or remaining <= 0:
+    for _ in range(max_splits):
+        if remaining <= 0:
             break
-        avail = min(ext.length, max_start - ext.start)
-        take = min(remaining, avail)
+        # 每轮重新取"当前"最低的空闲段：take() 会把一段切成两段，
+        # 拿循环开始时的快照继续分配会重复/漏算。
+        ext = next((e for e in free.items if e.start < max_start), None)
+        if ext is None:
+            break
+        take = min(remaining, ext.length, max_start - ext.start)
         if take <= 0:
-            continue
+            break
         if not free.take(ext.start, take):
             return None
         out.append((ext.start, take))
         remaining -= take
-        if len(out) >= max_splits and remaining > 0:
-            return None
     return out if remaining == 0 else None
 
 
