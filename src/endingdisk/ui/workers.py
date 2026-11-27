@@ -42,6 +42,11 @@ class CallWorker(QThread):
             data = session.call(self._op, self._payload, self.event.emit)
         except HelperError as exc:
             self.failed.emit(exc.message, exc.code, exc.needs_admin)
+        except OSError as exc:
+            # 连不上执行层走这里。``str(OSError)`` 会带上 "[Errno 5]" 这种前缀，
+            # 用户看不懂，也没有任何可行动信息；只留我们写的那句说明。
+            message = getattr(exc, "strerror", "") or str(exc)
+            self.failed.emit(str(message), "helper", False)
         except Exception as exc:  # pragma: no cover - 兜底，线程不能静默死
             self.failed.emit(f"{exc}", "internal", False)
         else:

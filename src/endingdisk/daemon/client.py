@@ -16,7 +16,14 @@ import sys
 import threading
 from typing import Any, Callable
 
-from .ipc import ConnectionClosed, MessageReader, PipeClient, PipeTransport, send_message
+from .ipc import (
+    ConnectionClosed,
+    MessageReader,
+    PipeClient,
+    PipeTransport,
+    current_user_sid,
+    send_message,
+)
 from .server import events_name
 
 __all__ = [
@@ -43,9 +50,19 @@ def new_pipe_name() -> str:
     return f"EndingDisk-{secrets.token_hex(16)}"
 
 
-def helper_command(pipe_name: str, token: str, parent_pid: int) -> tuple[str, str]:
-    """返回 ``(可执行文件, 参数串)``。打包后用自己的 exe，源码跑用 python。"""
+def helper_command(
+    pipe_name: str, token: str, parent_pid: int, client_sid: str = ""
+) -> tuple[str, str]:
+    """返回 ``(可执行文件, 参数串)``。打包后用自己的 exe，源码跑用 python。
+
+    ``--client-sid`` 是本进程的用户 SID。常规提权（同一账户）时 helper 自己
+    就能取到同一个值，不需要它；但 UAC 里输入**另一个管理员账号**时，helper
+    的令牌属于那个账户，界面就过不了管道 ACL 了。带上这个 SID，helper 才能
+    把访问权放给真正的调用者。
+    """
     args = f'--pipe "{pipe_name}" --token {token} --parent {parent_pid}'
+    if client_sid:
+        args += f' --client-sid "{client_sid}"'
     if getattr(sys, "frozen", False):
         folder = os.path.dirname(sys.executable)
         helper = os.path.join(folder, "EndingDisk-helper.exe")
@@ -68,7 +85,7 @@ def spawn_helper(pipe_name: str, token: str, parent_pid: int) -> None:
     """
     import ctypes
 
-    exe, params = helper_command(pipe_name, token, parent_pid)
+    exe, params = helper_command(pipe_name, token, parent_pid, current_user_sid())
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     shell32.ShellExecuteW.restype = ctypes.c_void_p
     shell32.ShellExecuteW.argtypes = [

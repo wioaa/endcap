@@ -51,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pipe", required=False, default="", help="命名管道名（不含 \\\\.\\pipe\\ 前缀）")
     parser.add_argument("--token", default="", help="一次性握手令牌")
     parser.add_argument("--parent", type=int, default=0, help="只接受这个 PID 的连接")
+    parser.add_argument(
+        "--client-sid",
+        default="",
+        help="发起方进程的用户 SID；UAC 换账号提权时靠它放开管道 ACL",
+    )
     parser.add_argument("--log", default="", help="日志文件路径")
     parser.add_argument("--idle-exit", type=float, default=0.0, help="空闲多少秒后退出（0 = 默认值）")
     parser.add_argument("--version", action="store_true", help="打印版本并退出")
@@ -64,7 +69,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     log = _Log(Path(args.log) if args.log else None)
-    log(f"启动 v{__version__}，管道 {args.pipe}，父进程 {args.parent or '任意'}")
+    log(
+        f"启动 v{__version__}，管道 {args.pipe}，父进程 {args.parent or '任意'}"
+        f"，调用方 SID {args.client_sid or '（同账户）'}"
+    )
 
     from endingdisk.daemon.server import IDLE_EXIT_S, HelperServer
     from endingdisk.daemon.session import JobSession
@@ -77,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         parent_pid=args.parent,
         session=JobSession(),
         idle_exit_s=args.idle_exit or IDLE_EXIT_S,
+        client_sid=args.client_sid,
         log=log,
     )
     try:

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -27,8 +28,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from endingdisk import APP_NAME, VERSION_TUPLE, __version__  # noqa: E402
 
-DIST = ROOT / "dist"
-BUILD = ROOT / "build"
+DIST = Path(os.environ.get("ENDINGDISK_DIST") or ROOT / "dist")
+BUILD = Path(os.environ.get("ENDINGDISK_BUILD") or ROOT / "build")
 ICON = ROOT / "packaging" / "endingdisk.ico"
 VERSION_FILE = BUILD / "version_info.txt"
 

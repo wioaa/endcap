@@ -55,8 +55,36 @@ daemon ── core ── win32
 3. 管道名含 128 位随机串；执行层只接受**父进程 PID** 的连接（`GetNamedPipeClientProcessId`），
    握手帧必须带一次性 token。PID 或 token 不对时执行层**直接退出** ——
    一个管理员权限的服务不该给陌生人反复试错的机会。
-4. 管道用创建者默认 DACL（当前用户 + SYSTEM + Administrators），并带
-   `PIPE_REJECT_REMOTE_CLIENTS`。
+4. 管道**显式写 DACL**，并带 `PIPE_REJECT_REMOTE_CLIENTS`。
+5. 执行层启动后 120 秒没人连上来就自杀。界面连不上时不该在系统里攒一堆
+   管理员进程（实测踩过：连点几次分析留下 6 个）。
+
+### 为什么不能靠默认 DACL
+
+提权进程用默认 DACL 建出的管道，ACL 里只有 `SYSTEM` 和
+`Built-in Administrators`。原因是提权令牌的 owner 是 Administrators 组，
+默认 DACL 里那条 `OW`（Owner Rights）展开后指向**组**而不是用户，用户自己的
+SID 根本不在里面。
+
+结果就是界面（标准令牌）`CreateFileW` 直接 `ERROR_ACCESS_DENIED`，而管道
+明明已经建好了 —— `GetLastError` 是 5，不是 2（找不到）。这个错误特别容易
+误判成"helper 没起来"，因为界面上只看到一句"连不上"。
+
+所以 helper 建管道时把用户 SID 显式写进 DACL：
+
+```
+D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019f;;;S-1-5-...)
+```
+
+`0x12019F` 就是 `FILE_GENERIC_READ | FILE_GENERIC_WRITE`，正好是客户端
+`CreateFileW(GENERIC_READ | GENERIC_WRITE)` 映射之后要的那组位。
+
+常规提权时 helper 自己就能取到同一个用户 SID；UAC 里**输入了另一个管理员
+账号**时令牌换了账户，得靠 `--client-sid` 由界面把自己的 SID 带过去，两边
+都加进 DACL。
+
+放宽到"当前用户"不等于放行陌生人：同一个用户的其他进程仍然过不了 PID 和
+token 两道门，而这两道门才是真正拦人的地方。
 
 ## 4. 单位
 

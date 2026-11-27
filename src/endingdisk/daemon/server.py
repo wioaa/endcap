@@ -29,6 +29,7 @@ from .ipc import (
     MessageReader,
     PipeServer,
     PipeTransport,
+    current_user_sid,
     send_message,
 )
 from .session import JobSession, RequestError
@@ -38,6 +39,10 @@ __all__ = ["HelperServer", "serve", "events_name"]
 #: 没有任何客户端连接时的存活时间。界面对话框关了、进程被强杀时，
 #: helper 不该永远挂在管理员权限下等着。
 IDLE_EXIT_S = 30 * 60
+
+#: 启动后多久还没人来连就自杀。UAC 弹窗可能停留一会儿，但界面连不上时
+#: 这个管理员进程不该继续挂着 —— 用户连点几次分析就会攒出一堆。
+CONNECT_EXIT_S = 120.0
 
 #: 这些操作可能跑几分钟，必须放到工作线程，好让「停止」能被读到。
 _LONG_OPS = {"scan", "analyze", "tier", "apply"}
@@ -56,21 +61,33 @@ class HelperServer:
         parent_pid: int = 0,
         session: JobSession | None = None,
         idle_exit_s: float = IDLE_EXIT_S,
+        connect_exit_s: float = CONNECT_EXIT_S,
+        client_sid: str = "",
         log=None,
     ) -> None:
-        self._req_pipe = PipeServer(pipe_name)
-        self._evt_pipe = PipeServer(events_name(pipe_name))
+        # 两条管道都要显式 DACL。提权进程的默认 DACL 里没有当前用户 SID，
+        # 界面（标准令牌）连上来会直接 WinError 5 —— 这是 UAC 的必然结果，
+        # 不是配置问题。两个 SID 都加：自己的（常规提权，SID 相同）和界面
+        # 传来的（UAC 里输入了另一个管理员账号，SID 不同）。
+        allow = tuple(s for s in (current_user_sid(), client_sid) if s)
+        self._req_pipe = PipeServer(pipe_name, allow_sids=allow)
+        self._evt_pipe = PipeServer(events_name(pipe_name), allow_sids=allow)
         self._token = token
         self._parent_pid = parent_pid
         self._session = session or JobSession()
         self._idle_exit_s = idle_exit_s
+        self._connect_exit_s = connect_exit_s
         self._log = log or (lambda text: None)
+        self._log(
+            "管道 ACL 允许：" + ("、".join(allow) if allow else "（默认 DACL，可能连不上）")
+        )
         self._send_lock = threading.Lock()
         self._req: PipeTransport | None = None
         self._evt: PipeTransport | None = None
         self._reader: MessageReader | None = None
         self._job_thread: threading.Thread | None = None
         self._last_activity = time.monotonic()
+        self._ever_connected = False
         self._quit = False
 
     # -- 主循环 -----------------------------------------------------------
@@ -140,6 +157,7 @@ class HelperServer:
             },
         )
         self._log(f"客户端已连接（PID {self._req.client_pid()}）")
+        self._ever_connected = True
         return True
 
     def _serve_client(self) -> None:
@@ -257,12 +275,18 @@ class HelperServer:
         def watch() -> None:
             while not self._quit:
                 time.sleep(5)
-                if (
-                    self._req is None
-                    and time.monotonic() - self._last_activity > self._idle_exit_s
-                ):
+                if self._req is not None:
+                    continue
+                idle = time.monotonic() - self._last_activity
+                if not self._ever_connected:
+                    if idle > self._connect_exit_s:
+                        self._log(
+                            f"{self._connect_exit_s:.0f} 秒内没有任何客户端连上来，退出"
+                        )
+                        # 没有连接时阻塞在 listen() 里，只能直接退出进程。
+                        os._exit(0)
+                elif idle > self._idle_exit_s:
                     self._log("空闲超时，退出")
-                    # 没有连接时阻塞在 listen() 里，只能直接退出进程。
                     os._exit(0)
 
         threading.Thread(target=watch, name="watchdog", daemon=True).start()
@@ -274,8 +298,16 @@ def serve(
     token: str = "",
     parent_pid: int = 0,
     session: JobSession | None = None,
+    client_sid: str = "",
+    connect_exit_s: float = CONNECT_EXIT_S,
     log=None,
 ) -> int:
     return HelperServer(
-        pipe_name, token=token, parent_pid=parent_pid, session=session, log=log
+        pipe_name,
+        token=token,
+        parent_pid=parent_pid,
+        session=session,
+        client_sid=client_sid,
+        connect_exit_s=connect_exit_s,
+        log=log,
     ).serve_forever()

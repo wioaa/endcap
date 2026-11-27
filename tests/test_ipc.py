@@ -158,3 +158,73 @@ def test_internal_failure_does_not_kill_the_server():
 
 def test_events_pipe_name_is_derived():
     assert events_name("X") == "X-evt"
+
+
+def test_current_user_sid_looks_like_a_sid():
+    from endingdisk.daemon.ipc import current_user_sid
+
+    sid = current_user_sid()
+    assert sid.startswith("S-1-5-"), f"取到的不是 SID：{sid!r}"
+
+
+def test_security_attributes_cache_and_fallback():
+    from endingdisk.daemon.ipc import current_user_sid, security_attributes
+
+    sid = current_user_sid()
+    first = security_attributes((sid,))
+    assert first is not None, "提权进程必须能建出带用户 SID 的 DACL"
+    assert security_attributes((sid,)) is first, "同一组 SID 应当走缓存"
+    assert security_attributes(()) is None, "没有 SID 时退回默认 DACL"
+
+
+def test_pipe_dacl_actually_grants_the_calling_user():
+    """核心回归：提权进程建管道时，ACL 里必须有当前用户的 ACE。
+
+    这就是那个 ``WinError 5`` 的成因 —— 默认 DACL 只有 SYSTEM 和
+    Administrators，提权令牌的 owner 是 Administrators 组，用户 SID 根本不
+    在里面，界面（标准令牌）连过去就被拒。这里把描述符转回 SDDL 读一遍，
+    确认用户 SID 真的进去了，而不是"调用没报错"。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    from endingdisk.daemon.ipc import _kernel32, current_user_sid, security_attributes
+
+    sid = current_user_sid()
+    attributes = security_attributes((sid,))
+    assert attributes is not None
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    kernel32 = _kernel32()
+
+    raw = ctypes.c_void_p()
+    ok = advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        ctypes.c_void_p(attributes.lpSecurityDescriptor), 1, 0x4, ctypes.byref(raw), None
+    )
+    assert ok, "描述符应当能转回 SDDL"
+    try:
+        sddl = ctypes.wstring_at(raw.value) if raw.value else ""
+    finally:
+        if raw.value:
+            kernel32.LocalFree(raw)
+    assert sid in sddl, f"DACL 里没有当前用户：{sddl}"
+    assert ";;;SY)" in sddl and ";;;BA)" in sddl, f"系统/管理员权限不该被丢掉：{sddl}"
+
+
+def test_helper_command_carries_client_sid():
+    """UAC 换账号提权时，helper 的令牌属于另一个账户，得靠这个参数放行。"""
+    from endingdisk.daemon.client import helper_command
+
+    _, args = helper_command("Pipe", "tok", 1234, "S-1-5-21-1-2-3-1001")
+    assert "--client-sid" in args and "S-1-5-21-1-2-3-1001" in args
+    _, bare = helper_command("Pipe", "tok", 1234)
+    assert "--client-sid" not in bare
+

@@ -4,8 +4,13 @@
 
 * socket 要选端口，还要处理防火墙提示；
 * 临时文件当信箱能做，但清理、并发、权限都是额外风险；
-* 命名管道是 Windows 上现成的、有 ACL 的单机 IPC，默认 DACL 就是
-  「创建者 + SYSTEM + Administrators」，别的标准用户连不上。
+* 命名管道是 Windows 上现成的、有 ACL 的单机 IPC。
+
+**DACL 必须自己写**（踩过的坑）：提权进程用默认 DACL 建出来的管道，ACL 里
+只有 ``SYSTEM`` 和 ``Built-in Administrators`` —— 提权令牌的 owner 是
+Administrators 组，当前用户自己的 SID 根本不在里面。结果就是界面（标准
+令牌）``CreateFileW`` 直接失败，报 ``WinError 5``，而管道明明存在、
+``GetLastError`` 也不是「找不到」。所以这里显式把用户 SID 加进 DACL。
 
 安全模型（写清楚，因为它决定了这个工具的边界）：
 
@@ -17,6 +22,8 @@
 4. 协议只允许执行层自己算出来的计划，客户端不能提交 ops（见 session 注释）。
 
 第 1 条单独用不够（同用户进程可以读别人的命令行），所以 2、3 必须一起用。
+DACL 放宽到「当前用户」不等于放行陌生人：同一个用户的其他进程仍然过不了
+PID 和 token 两道门，而这两道门才是真正拦人的地方。
 """
 
 from __future__ import annotations
@@ -35,7 +42,9 @@ __all__ = [
     "PipeClient",
     "PipeServer",
     "Transport",
+    "current_user_sid",
     "iter_messages",
+    "security_attributes",
     "send_message",
 ]
 
@@ -57,9 +66,19 @@ ERROR_PIPE_BUSY = 231
 ERROR_BROKEN_PIPE = 109
 ERROR_NO_DATA = 232
 ERROR_PIPE_NOT_CONNECTED = 233
+ERROR_ACCESS_DENIED = 5
 
 #: 单次读的缓冲。帧可能比它大，解码器会自己拼。
 CHUNK = 64 * 1024
+
+_TOKEN_QUERY = 0x0008
+_TOKEN_USER = 1
+_SDDL_REVISION_1 = 1
+
+#: 管道对象上的「读 + 写」：``FILE_GENERIC_READ | FILE_GENERIC_WRITE``。
+#: 不写成 SDDL 的 ``GRGW``，是因为那两个是 generic 位，要等内核做一次
+#: generic mapping 才落到具体权限上；写具体值最不容易出意外。
+_PIPE_RW = 0x12019F
 
 
 class ConnectionClosed(Exception):
@@ -136,8 +155,21 @@ class MemoryTransport(Transport):
 # --------------------------------------------------------------------------
 
 
+_KERNEL32: Any = None
+_ADVAPI32: Any = None
+
+
 def _kernel32():
+    # 单例：每次调用都 WinDLL 会反复 LoadLibrary/FreeLibrary，而别的线程可能
+    # 正阻塞在这个库的代码里（ConnectNamedPipe），库被卸载就是访问违例。
+    global _KERNEL32
+    if _KERNEL32 is not None:
+        return _KERNEL32
     lib = ctypes.WinDLL("kernel32", use_last_error=True)
+    # GetCurrentProcess 返回的是伪句柄，不声明 restype 会被当成 c_int 截断成
+    # 32 位，64 位下再传回去就是另一个值了。
+    lib.GetCurrentProcess.restype = wintypes.HANDLE
+    lib.GetCurrentProcess.argtypes = []
     lib.CreateNamedPipeW.restype = wintypes.HANDLE
     lib.CreateNamedPipeW.argtypes = [
         wintypes.LPCWSTR,
@@ -196,10 +228,144 @@ def _kernel32():
         ctypes.POINTER(wintypes.DWORD),
         ctypes.POINTER(wintypes.DWORD),
     ]
+    # LocalFree 在 kernel32 上（advapi32 只有个别系统还转发）。
+    lib.LocalFree.restype = wintypes.HLOCAL
+    lib.LocalFree.argtypes = [wintypes.HLOCAL]
+    _KERNEL32 = lib
     return lib
 
 
 _PIPE_PREFIX = r"\\.\pipe\\"
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [
+        ("nLength", wintypes.DWORD),
+        ("lpSecurityDescriptor", wintypes.LPVOID),
+        ("bInheritHandle", wintypes.BOOL),
+    ]
+
+
+class _SidAndAttributes(ctypes.Structure):
+    _fields_ = [("Sid", wintypes.LPVOID), ("Attributes", wintypes.DWORD)]
+
+
+class _TokenUser(ctypes.Structure):
+    _fields_ = [("User", _SidAndAttributes)]
+
+
+def _advapi32():
+    global _ADVAPI32
+    if _ADVAPI32 is not None:
+        return _ADVAPI32
+    lib = ctypes.WinDLL("advapi32", use_last_error=True)
+    lib.OpenProcessToken.restype = wintypes.BOOL
+    lib.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    lib.GetTokenInformation.restype = wintypes.BOOL
+    lib.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    lib.ConvertSidToStringSidW.restype = wintypes.BOOL
+    # 用 c_void_p 收指针，不用 LPWSTR：LPWSTR 是 c_wchar_p，ctypes 会在取值时
+    # 转换成 Python str，之后拿去做 cast + LocalFree 未必是 API 给的那个地址。
+    # 释放到错误地址 = 堆损坏，且往往到进程退出才炸。
+    lib.ConvertSidToStringSidW.argtypes = [
+        wintypes.LPVOID,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    lib.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    return lib
+
+
+def current_user_sid() -> str:
+    """当前进程所属用户的 SID 字符串（``S-1-5-21-...``）。取不到返回空串。
+
+    提权不会换用户 SID，只换令牌里的组和完整性级别，所以 helper（管理员）
+    和界面（标准用户）取到的是同一个值 —— 除非用户走的是"输入另一个管理员
+    账号"的 UAC，那种情况下界面得把自己的 SID 通过命令行带过去。
+    """
+    if not hasattr(ctypes, "WinDLL"):  # pragma: no cover - 非 Windows
+        return ""
+    kernel32 = _kernel32()
+    advapi = _advapi32()
+    token = wintypes.HANDLE()
+    if not advapi.OpenProcessToken(
+        kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
+    ):
+        return ""
+    try:
+        size = wintypes.DWORD(0)
+        advapi.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))
+        if size.value <= 0:
+            return ""
+        buffer = ctypes.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(
+            token, _TOKEN_USER, buffer, size.value, ctypes.byref(size)
+        ):
+            return ""
+        info = ctypes.cast(buffer, ctypes.POINTER(_TokenUser)).contents
+        raw = ctypes.c_void_p()
+        if not advapi.ConvertSidToStringSidW(info.User.Sid, ctypes.byref(raw)):
+            return ""
+        try:
+            return ctypes.wstring_at(raw.value) if raw.value else ""
+        finally:
+            if raw.value:
+                kernel32.LocalFree(raw)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+#: DACL 缓存。一个进程只属于一个用户，`(sids)` 也就那么一两种组合；
+#: 缓存住 SECURITY_ATTRIBUTES 和它的描述符，避免每次建管道都解析一遍 SDDL，
+#: 也避免描述符被提前释放（内核只在使用它的那一刻读）。
+_SA_CACHE: dict[tuple[str, ...], _SecurityAttributes | None] = {}
+
+
+def security_attributes(sids: tuple[str, ...] = ()) -> _SecurityAttributes | None:
+    """构造允许 ``sids`` 读写的管道安全属性。失败返回 ``None``（退回默认 DACL）。
+
+    为什么必须显式给：提权进程用默认 DACL 建出的管道只含 SYSTEM 和
+    Built-in Administrators，当前用户的 SID 不在里面 —— 界面（标准令牌）
+    连过去就是 ``WinError 5``。这不是配置问题，是 UAC 的必然结果。
+    """
+    key = tuple(dict.fromkeys(s for s in sids if s))
+    if key in _SA_CACHE:
+        return _SA_CACHE[key]
+    if not key or not hasattr(ctypes, "WinDLL"):  # pragma: no cover - 非 Windows
+        _SA_CACHE[key] = None
+        return None
+
+    entries = "".join(f"(A;;0x{_PIPE_RW:X};;;{sid})" for sid in key)
+    # 系统和管理员保留原有权限：万一有服务或工具需要查看管道，不至于被卡住。
+    sddl = f"D:(A;;GA;;;SY)(A;;GA;;;BA){entries}"
+    advapi = _advapi32()
+    descriptor = wintypes.LPVOID()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, _SDDL_REVISION_1, ctypes.byref(descriptor), None
+    ):
+        _SA_CACHE[key] = None
+        return None
+    attributes = _SecurityAttributes()
+    attributes.nLength = ctypes.sizeof(_SecurityAttributes)
+    attributes.lpSecurityDescriptor = descriptor
+    attributes.bInheritHandle = False
+    _SA_CACHE[key] = attributes
+    return attributes
 
 
 class PipeTransport(Transport):
@@ -273,14 +439,19 @@ class PipeTransport(Transport):
 class PipeServer:
     """单实例服务端：一次服务一个客户端，断开后重新等待。"""
 
-    def __init__(self, name: str, *, lib=None) -> None:
+    def __init__(self, name: str, *, lib=None, allow_sids: tuple[str, ...] = ()) -> None:
         self.name = name if name.startswith("\\\\") else _PIPE_PREFIX + name
         self._lib = lib or _kernel32()
         self._handle: int | None = None
         self._broken = False
+        # 显式 DACL：不加这个，提权进程建出的管道标准用户连不上（WinError 5）。
+        self._sa = security_attributes(allow_sids)
 
     def listen(self) -> PipeTransport:
         """创建管道并阻塞等待客户端。返回已连接的传输对象。"""
+        attributes = (
+            ctypes.cast(ctypes.pointer(self._sa), wintypes.LPVOID) if self._sa else None
+        )
         handle = self._lib.CreateNamedPipeW(
             self.name,
             PIPE_ACCESS_DUPLEX,
@@ -289,7 +460,7 @@ class PipeServer:
             CHUNK * 4,
             CHUNK * 4,
             0,
-            None,
+            attributes,
         )
         if handle == INVALID_HANDLE_VALUE or handle is None:
             err = ctypes.get_last_error()
@@ -353,6 +524,13 @@ class PipeClient:
                 self._lib.WaitNamedPipeW(self.name, step_ms)
             elif last_error in (2, 3):
                 time.sleep(step_ms / 1000.0)
+            elif last_error == ERROR_ACCESS_DENIED:
+                # 管道在，但 ACL 不放行。通常意味着 helper 用的不是同一个账户
+                # （比如 UAC 里输入了另一个管理员账号），说清楚比抛 errno 有用。
+                raise OSError(
+                    last_error,
+                    "执行层拒绝了这个账户的连接（管道权限不允许）",
+                )
             else:
                 raise OSError(last_error, f"连接执行层管道失败（WinError {last_error}）")
             waited_ms += step_ms

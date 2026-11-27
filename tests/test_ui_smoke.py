@@ -37,90 +37,86 @@ def _settle(win: MainWindow, timeout: float = 20.0) -> None:
     _wait(win, lambda: not win._busy, timeout)
 
 
-def _demo_window(qapp) -> MainWindow:
-    win = MainWindow(demo=True, demo_delay=0.01)
-    win._auto_confirm = True  # 无人值守：跳过清场的二次确认
-    win.show()
+@pytest.fixture
+def win(qapp):
+    """每个测试一个窗口，结束时**必须真正销毁**。
+
+    只 ``close()`` 不够：Qt 默认只是隐藏窗口，Python 侧的壳在测试函数返回时
+    被 GC，C++ 对象跟着删，而事件队列里可能还有指向它的事件。现象很迷惑 ——
+    106 个用例全过，进程退出码却是 0xC0000005，而且只在全量跑时偶发。
+    """
+    window = MainWindow(demo=True, demo_delay=0.01)
+    window._auto_confirm = True  # 无人值守：跳过清场的二次确认
+    window.show()
     QTest.qWait(120)  # 让 _load_volumes 把盘符条建出来
-    return win
-
-
-def test_demo_scan_and_analyze(qapp):
-    win = _demo_window(qapp)
     try:
-        win._scan_disk()
-        _settle(win)
-        assert win._volume is not None
-        assert win._volume.mount_point == "I:\\"
-        assert win.map._occ, "扫描后地图应当有采样数据"
-
-        win._on_file_dropped(win._demo_path())
-        _settle(win)
-        assert win._file is not None and win._file.run_count > 100
-
-        win._analyze()
-        _settle(win)
-        assert win._view is not None
-        assert win._view.chosen_tier is Tier.CLEAR
-        assert win._view.plan is not None and win._view.plan.segments_after == 1
-        assert win.preview._view is not None
-        assert win.action_bar.primary.isEnabled()
-        assert "整理" in win.action_bar.primary.text()
+        yield window
     finally:
-        win.close()
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
 
 
-def test_tier_switch_updates_plan(qapp):
-    win = _demo_window(qapp)
-    try:
-        win._scan_disk()
-        _settle(win)
-        win._on_file_dropped(win._demo_path())
-        _settle(win)
-        win._analyze()
-        _settle(win)
+def test_demo_scan_and_analyze(win):
+    win._scan_disk()
+    _settle(win)
+    assert win._volume is not None
+    assert win._volume.mount_point == "I:\\"
+    assert win.map._occ, "扫描后地图应当有采样数据"
 
-        win._on_tier_picked(Tier.COMPACT)
-        _settle(win)
-        assert win._view.plan is not None and win._view.plan.segments_after == 3
+    win._on_file_dropped(win._demo_path())
+    _settle(win)
+    assert win._file is not None and win._file.run_count > 100
 
-        win._on_tier_picked(Tier.SAFE)
-        _settle(win)
-        assert win._view.plan is None, "保守档在这块合成卷上应当不可行"
-        assert not win.action_bar.primary.isEnabled()
-    finally:
-        win.close()
+    win._analyze()
+    _settle(win)
+    assert win._view is not None
+    assert win._view.chosen_tier is Tier.CLEAR
+    assert win._view.plan is not None and win._view.plan.segments_after == 1
+    assert win.preview._view is not None
+    assert win.action_bar.primary.isEnabled()
+    assert "整理" in win.action_bar.primary.text()
 
 
-def test_empty_state_locks_primary(qapp):
+def test_tier_switch_updates_plan(win):
+    win._scan_disk()
+    _settle(win)
+    win._on_file_dropped(win._demo_path())
+    _settle(win)
+    win._analyze()
+    _settle(win)
+
+    win._on_tier_picked(Tier.COMPACT)
+    _settle(win)
+    assert win._view.plan is not None and win._view.plan.segments_after == 3
+
+    win._on_tier_picked(Tier.SAFE)
+    _settle(win)
+    assert win._view.plan is None, "保守档在这块合成卷上应当不可行"
+    assert not win.action_bar.primary.isEnabled()
+
+
+def test_empty_state_locks_primary(win):
     """没扫盘时主按钮是"扫描磁盘"，没选文件时是"选择文件…"，都不是"开始整理"。"""
-    win = MainWindow(demo=True)
-    try:
-        assert win._file is None
-        assert win.action_bar.primary.text() == "扫描磁盘"
-    finally:
-        win.close()
+    assert win._file is None
+    assert win.action_bar.primary.text() == "扫描磁盘"
 
 
-def test_move_runs_through_and_updates_file(qapp):
-    win = _demo_window(qapp)
-    try:
-        win._scan_disk()
-        _settle(win)
-        win._on_file_dropped(win._demo_path())
-        _settle(win)
-        win._analyze()
-        _settle(win)
-        before = win._file.run_count
+def test_move_runs_through_and_updates_file(win):
+    win._scan_disk()
+    _settle(win)
+    win._on_file_dropped(win._demo_path())
+    _settle(win)
+    win._analyze()
+    _settle(win)
+    before = win._file.run_count
 
-        win._start_move()
-        _wait(win, lambda: "整理完成" in win.action_bar.status.text(), timeout=30)
-        assert "整理完成" in win.action_bar.status.text()
-        assert win._file is not None and win._file.run_count == 1
-        assert before > 100
-        # 搬完之后目标文件应当只剩一段，且地图上还留着"已腾空"的痕迹
-        assert len(win._file_extents) == 1
-        assert win._freed_extents
-        assert win.action_bar.primary.text() == "分析"
-    finally:
-        win.close()
+    win._start_move()
+    _wait(win, lambda: "整理完成" in win.action_bar.status.text(), timeout=30)
+    assert "整理完成" in win.action_bar.status.text()
+    assert win._file is not None and win._file.run_count == 1
+    assert before > 100
+    # 搬完之后目标文件应当只剩一段，且地图上还留着"已腾空"的痕迹
+    assert len(win._file_extents) == 1
+    assert win._freed_extents
+    assert win.action_bar.primary.text() == "分析"

@@ -324,8 +324,13 @@ class MainWindow(QMainWindow):
         hint = ""
         if code == "elevation_denied":
             hint = "没有管理员权限就读不到卷位图，也就给不出落点。"
+        elif code == "helper":
+            hint = (
+                "执行层已经起来了但界面连不上它。最常见的原因是 UAC 里用了"
+                "另一个管理员账户；换成用当前账户授权再试一次。"
+            )
         self.action_bar.set_status(message, tone="danger", detail=hint)
-        if needs_admin or code in ("internal", "bitmap_failed"):
+        if needs_admin or code in ("internal", "bitmap_failed", "helper"):
             QMessageBox.warning(self, "执行层没能完成", message)
 
     # ------------------------------------------------------------------

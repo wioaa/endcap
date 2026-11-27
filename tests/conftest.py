@@ -36,3 +36,10 @@ def qapp():
 
     app = QApplication.instance() or QApplication([])
     yield app
+    # 兜底清理：解释器拆模块时如果还有顶层窗口没销毁，Qt 会在 C 层访问违例。
+    # 表现很有欺骗性 —— 所有用例都 PASS，只是进程退出码 0xC0000005。
+    for widget in app.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    app.processEvents()
+    app.quit()

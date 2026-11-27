@@ -17,7 +17,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from endingdisk.daemon.client import HelperClient, HelperError, new_pipe_name  # noqa: E402
 
-HELPER = ROOT / "dist" / "EndingDisk" / "EndingDisk-helper.exe"
+DIST = Path(os.environ.get("ENDINGDISK_DIST") or ROOT / "dist")
+HELPER = DIST / "EndingDisk" / "EndingDisk-helper.exe"
 
 
 def main() -> int:
@@ -28,7 +29,7 @@ def main() -> int:
     token = "b" * 32
     proc = subprocess.Popen(
         [str(HELPER), "--pipe", pipe, "--token", token, "--parent", str(os.getpid()),
-         "--idle-exit", "0", "--log", str(ROOT / "dist" / "helper-selftest.log")],
+         "--idle-exit", "0", "--log", str(DIST / "helper-selftest.log")],
     )
     client = HelperClient(pipe, token)
     try:

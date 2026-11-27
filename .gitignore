@@ -5,7 +5,9 @@ __pycache__/
 .testflow/
 .tmp/
 build/
+build-c/
 dist/
+dist-c/
 *.spec
 shots/
 AGENTS.md
