@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable
 
-from ..contract.models import Extent, Tier, VolumeInfo
+from ..contract.models import Extent, Plan, Tier, VolumeInfo
 from ..contract.wire import AnalysisView, pack_analysis, pack_file, pack_volume
 from ..core.bitmap import occupancy_buckets
 from ..core.demo import DemoExecutor, DemoScene, build_demo_scene
@@ -84,6 +84,8 @@ class DemoSession:
         self._tier = Tier.AUTO
         self._params = PlanParams()
         self._cancel = False
+        #: 搬完之后文件的新布局。演示里的"磁盘"不会真的变，但界面必须看到真相。
+        self._applied: tuple = ()
         self.info = {"elevated": False, "demo": True}
 
     @property
@@ -164,6 +166,9 @@ class DemoSession:
     def _op_analyze(self, payload: dict[str, Any], emit: Emit) -> dict[str, Any]:
         tier = Tier(str(payload.get("tier") or "auto"))
         self._tier = tier
+        if self._applied:
+            # 已经搬过：这一份"盘"上它就是单段贴尾，不该再报 137 段。
+            return {"analysis": pack_analysis(self._applied_view())}
         self._params = PlanParams(
             max_segments=int(payload.get("max_segments") or self._params.max_segments)
         )
@@ -203,6 +208,8 @@ class DemoSession:
             should_cancel=lambda: self._cancel,
         )
         report = executor.run(plan)
+        if report.ok and report.final_runs:
+            self._applied = report.final_runs
         return {"report": pack_report(report)}
 
     def _op_cancel(self, payload: dict[str, Any], emit: Emit) -> dict[str, Any]:
@@ -221,6 +228,46 @@ class DemoSession:
             extents = _synthetic_free(volume)
         self._extents[volume.letter] = extents
         return extents
+
+    def _applied_view(self) -> AnalysisView:
+        from ..contract.models import FileInfo, FileRun
+
+        runs = tuple(self._applied)
+        old = self._scene.file
+        size = sum(r.count for r in runs) * max(1, old.cluster_size)
+        file = FileInfo.build(
+            path=old.path,
+            mount_point=old.mount_point,
+            device_path=old.device_path,
+            size_bytes=max(size, 0),
+            cluster_size=old.cluster_size,
+            runs=runs,
+            attributes=old.attributes,
+            mtime_ns=old.mtime_ns,
+            volume_clusters=old.volume_clusters,
+        )
+        volume = self._scene.volume
+        return AnalysisView(
+            volume=volume,
+            file=file,
+            attempts={},
+            requested_tier=Tier.AUTO,
+            chosen_tier=Tier.AUTO,
+            plan=Plan(
+                volume=volume,
+                file=file,
+                tier=Tier.AUTO,
+                ops=(),
+                segments_after=len(runs),
+                target_lcn=runs[0].lcn if runs else 0,
+                target_span=sum(r.count for r in runs),
+                distance_after=max(0, volume.total_clusters - file.last_lcn),
+                after_runs=tuple(r.extent for r in runs),
+                notes=("演示模式：这个文件已经整理过，无需再搬。",),
+            ),
+            occupancy=tuple(int(round(v * 1000)) for v in self._scene.analysis.occupancy),
+            note="已经搬到卷尾，不需要再整理。",
+        )
 
     def _view(self, tier: Tier) -> AnalysisView:
         analysis = self._scene.analysis

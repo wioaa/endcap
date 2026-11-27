@@ -207,3 +207,55 @@ def test_probe_error_becomes_request_error():
     session = JobSession(bitmap_reader=lambda *a: None, probe=boom)
     with pytest.raises(RequestError):
         session.call("probe", {"path": "D:\\x"}, lambda event: None)
+
+
+def test_analysis_is_dropped_after_apply():
+    """搬完之后旧计划必须作废 —— 拿旧 LCN 再算一次会给出错的落点。"""
+    session, events = build_session()
+    session.call("scan", {"mount": "D:\\"}, events.append)
+    session.call("analyze", {"path": "D:\\data\\big.bin", "tier": "auto"}, events.append)
+    session.call("apply", {}, events.append)
+    with pytest.raises(RequestError) as info:
+        session.call("tier", {"tier": "compact"}, events.append)
+    assert info.value.code == "no_analysis"
+
+
+def test_scan_caches_bitmap_for_analyze():
+    """扫描时读到的位图不该在随后的分析里再读一遍。"""
+    reads: list[str] = []
+
+    def reader(device: str, total: int):
+        reads.append(device)
+        used = [Extent(0, 20), Extent(100, 60), Extent(5000, 40)]
+        return make_bitmap(TOTAL, used)
+
+    file = make_file(((FileRun(0, 100, 60), FileRun(60, 5000, 40))), 100)
+    session = JobSession(bitmap_reader=reader, probe=lambda path: (file, make_volume()))
+    events: list[dict] = []
+    session.call("scan", {"mount": "D:\\"}, events.append)
+    session.call("analyze", {"path": "D:\\data\\big.bin", "tier": "auto"}, events.append)
+    assert len(reads) == 1, f"位图被读了 {len(reads)} 次"
+
+
+def test_demo_reports_single_run_after_applying():
+    """演示模式搬完再分析，必须看到"1 段"，而不是又回到 137 段。"""
+    from endingdisk.contract.wire import unpack_analysis
+    from endingdisk.ui.session import DemoSession
+
+    session = DemoSession(delay_s=0.0)
+    mount = "I:" + chr(92)
+    session.call("scan", {"mount": mount}, lambda event: None)
+    first = unpack_analysis(
+        session.call("analyze", {"path": mount + "x.mkv", "tier": "auto"}, lambda event: None)[
+            "analysis"
+        ]
+    )
+    assert first.file.run_count > 100
+    session.call("apply", {}, lambda event: None)
+    again = unpack_analysis(
+        session.call("analyze", {"path": mount + "x.mkv", "tier": "auto"}, lambda event: None)[
+            "analysis"
+        ]
+    )
+    assert again.file.run_count == 1
+    assert again.plan is not None and not again.plan.ops

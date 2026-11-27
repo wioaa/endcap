@@ -205,13 +205,14 @@ class Executor:
             time.sleep(0.4 * (attempt + 1))
             if self._should_cancel():
                 return False
+            handle = handles.get(op.path)
+            if handle is None:
+                return False
             try:
-                self._execute_op(volume_handle, handles[op.path], op, sim)
+                self._execute_op(volume_handle, handle, op, sim)
                 return True
             except Win32Error as exc:
                 if exc.error_class != "retryable":
-                    return False
-                if op.path not in handles:
                     return False
         return False
 

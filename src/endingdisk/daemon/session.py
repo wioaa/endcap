@@ -69,6 +69,7 @@ class JobSession:
         self._scan_time_limit = scan_time_limit
 
         self._bitmap_cache: tuple[str, object] | None = None
+        self._occupancy_mount = ""
         self._volume = None
         self._extents = ()
         self._occupancy: tuple[int, ...] = ()
@@ -121,6 +122,8 @@ class JobSession:
         started = time.monotonic()
         emit({"event": "stage", "text": f"读取 {volume.letter} 的卷位图"})
         bitmap = self._load_bitmap(volume)
+        # 缓存给随后的 analyze：同一块盘再读一次位图在 7 TiB 上要多花一两秒。
+        self._bitmap_cache = (volume.device_path, bitmap)
         emit({"event": "stage", "text": "整理空闲区间"})
         extents = free_runs(bitmap)
         total = int(getattr(bitmap, "total_clusters", volume.total_clusters))
@@ -131,6 +134,7 @@ class JobSession:
         self._occupancy = tuple(
             int(round(v * 1000)) for v in occupancy_buckets(total, extents, MAP_BUCKETS)
         )
+        self._occupancy_mount = volume.mount_point
         # 盘一换，之前对文件的分析就作废了。
         if self._file is not None and self._file.mount_point != volume.mount_point:
             self._file = None
@@ -278,7 +282,10 @@ class JobSession:
         finally:
             self._busy = False
             self._bitmap_cache = None
+        # 搬完之后文件布局已经变了：这份 analysis 与 plan 都不能再用。
+        # 留着它最危险的地方是"换个档位再算一次"——那会拿旧 LCN 编出新计划。
         self._plan = None
+        self._analysis = None
         return {"report": pack_report(report), "estimate_s": estimate_seconds(plan)}
 
     def _op_cancel(self, payload: dict[str, Any], emit: Emit) -> dict[str, Any]:
@@ -358,8 +365,11 @@ class JobSession:
             requested_tier=tier,
             chosen_tier=chosen,
             plan=plan,
-            occupancy=self._occupancy
-            or tuple(int(round(v * 1000)) for v in analysis.occupancy),
+            occupancy=(
+                self._occupancy
+                if self._occupancy and self._occupancy_mount == analysis.volume.mount_point
+                else tuple(int(round(v * 1000)) for v in analysis.occupancy)
+            ),
             warnings=tuple(analysis.warnings),
             note=analysis.note,
             elapsed_s=analysis.elapsed_s,
