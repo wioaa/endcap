@@ -17,6 +17,7 @@ def test_version_matches_pyproject():
 
 
 def test_version_is_display_form_not_pep440():
-    # 1.0.0A 不是合法 PEP 440，所以字母只能待在自定义字段里。
-    assert __version__.endswith("A")
+    # 1.0.0B 不是合法 PEP 440，所以字母只能待在自定义字段里。
+    assert REVISION.isalpha() and len(REVISION) == 1
+    assert __version__ == "1.0.0" + REVISION
     assert __version__.count(".") == 2

@@ -75,11 +75,13 @@ class Executor:
         *,
         on_progress: Callable[[Progress], None] | None = None,
         on_op: Callable[[MoveOp, int, int], None] | None = None,
+        on_op_done: Callable[[MoveOp, int, int], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
         retries: int = 2,
     ) -> None:
         self._on_progress = on_progress
         self._on_op = on_op
+        self._on_op_done = on_op_done
         self._should_cancel = should_cancel or (lambda: False)
         self._retries = max(0, retries)
 
@@ -151,6 +153,8 @@ class Executor:
                         )
                 done += 1
                 moved_clusters += op.count
+                if self._on_op_done is not None:
+                    self._on_op_done(op, done, len(plan.ops))
                 self._progress(plan, moved_clusters, total_clusters, started, op)
 
             state, message = self._verify_final(plan)

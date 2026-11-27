@@ -39,6 +39,14 @@ def _build_parser() -> argparse.ArgumentParser:
     gui = sub.add_parser("gui", help="图形界面")
     gui.add_argument("--demo", action="store_true", help="合成卷演示，不碰真实磁盘")
     gui.add_argument("--shot", metavar="PNG", help="截图后退出（视觉验收用）")
+    gui.add_argument(
+        "--script",
+        choices=["", "scan", "analyzed", "move", "done"],
+        default="",
+        help="演示模式下自动走到某个状态再截图",
+    )
+    gui.add_argument("--shot-delay", type=int, default=0, help="截图前等待毫秒数")
+    gui.add_argument("--demo-delay", type=float, default=0.12, help="演示搬簇每段延时（秒）")
 
     sub.add_parser("volumes", help="列出可整理的卷")
 
@@ -76,6 +84,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_gui(
             demo=bool(getattr(args, "demo", False)),
             shot=getattr(args, "shot", None),
+            script=str(getattr(args, "script", "") or ""),
+            demo_delay=float(getattr(args, "demo_delay", 0.12) or 0.12),
+            shot_delay=(getattr(args, "shot_delay", 0) or None),
         )
     if args.command == "volumes":
         return _cmd_volumes()

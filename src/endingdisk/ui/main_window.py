@@ -1,79 +1,104 @@
-"""主窗口装配与状态机。
+"""主窗口：一块盘、一个文件、一张地图、一个按钮。
 
-一条规矩：**按钮可用性只在 ControlBar 里改**。面板只描述事实（这个档位可
-行不可行），不碰 ``setEnabled``。旧项目在同一按钮上被三处设置过状态，最后
-没人能解释它为什么是灰的。
+布局是照着碎片整理软件来的，因为那套布局解决的问题和这里一样：用户要
+**先看见现状**，才愿意相信"整理"这件事有意义。所以从上到下是：
+
+1. 盘符条 —— 这台机器有几块盘、哪块快满了；
+2. 簇地图 —— 整盘占用 + 目标文件在哪；可切到"文件区"放大看碎片；
+3. 前后对比 —— 现在 137 段 vs 之后 1 段；
+4. 策略 —— 五个档位，每个直接写结果；
+5. 底栏 —— 进度 + 唯一的主按钮。
+
+线程模型：所有需要执行层的调用都走 :class:`CallWorker`；界面线程只负责
+渲染与状态机。按钮可用性只在 :meth:`_refresh_primary` 里改。
 """
 
 from __future__ import annotations
 
 import os
+import secrets
+import threading
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication,
+    QButtonGroup,
     QFileDialog,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from .. import APP_NAME, __version__
-from ..contract.models import TIER_LABELS, FileInfo, Plan, Tier, TierPlan, VolumeInfo
-from ..core.analyzer import Analysis, estimate_seconds
-from ..core.demo import DemoExecutor, build_demo_scene
-from ..core.fileprobe import FileProbeError, probe_file_with_volume
-from ..core.planner import PlanError, PlanParams, choose_attempt, make_plan
+from ..contract.models import Extent, FileInfo, FileRun, Tier, VolumeInfo
+from ..contract.wire import AnalysisView, unpack_analysis, unpack_file, unpack_volume
 from ..core.volumes import enumerate_volumes
-from ..core.win32 import is_admin, relaunch_as_admin
-from .format import fmt_bytes, fmt_count, fmt_duration, fmt_percent
+from ..core.win32 import is_admin
+from ..daemon.client import HelperClient, HelperError, new_pipe_name, spawn_helper
+from .format import fmt_bytes, fmt_duration, fmt_percent
 from .settings import load as load_settings, save as save_settings
 from .theme import DARK, Palette, mono_font, ui_font
-from .widgets.cards import Card, MetricTile, Pill
-from .widgets.control_bar import ControlBar, UiState
-from .widgets.file_panel import FilePanel
-from .widgets.frag_chart import FragChart
-from .widgets.log_view import LogView
-from .widgets.tier_panel import TierPanel
-from .widgets.volume_list import VolumeList
-from .workers import AnalyzeWorker, RunWorker
+from .widgets.action_bar import ActionBar
+from .widgets.cards import Pill
+from .widgets.disk_map import DiskMap
+from .widgets.drive_strip import DriveStrip
+from .widgets.file_slot import FileSlot
+from .widgets.plan_preview import PlanPreview
+from .widgets.tier_choice import TierChoice
+from .session import DemoSession, LocalSession, RemoteSession
+from .workers import CallWorker
 
 __all__ = ["MainWindow"]
 
+#: 文件跨度小于整盘的这么多比例时，地图自动切到"文件区"。
+#: 不切的话，7 TiB 盘上一个 180 GiB 文件的 137 段会被压成几个格子。
+ZOOM_BELOW = 0.5
+
 
 class MainWindow(QMainWindow):
-    def __init__(self, *, demo: bool = False, palette: Palette = DARK) -> None:
+    def __init__(
+        self, *, demo: bool = False, palette: Palette = DARK, demo_delay: float = 0.12
+    ) -> None:
         super().__init__()
         self._p = palette
         self._demo = demo
+        self._demo_delay = demo_delay
         self._settings = load_settings()
-        self._volumes: list[VolumeInfo] = []
-        self._file: FileInfo | None = None
-        self._analysis: Analysis | None = None
-        self._attempt: TierPlan | None = None
-        self._plan: Plan | None = None
-        self._requested_tier = Tier.AUTO
-        self._state = UiState.EMPTY
-        self._analyze_worker: AnalyzeWorker | None = None
-        self._run_worker: RunWorker | None = None
-        self._generation = 0
-        self._demo_scene = None
-        self._needs_admin = False
 
-        self.setWindowTitle(f"{APP_NAME} {__version__} · 把大文件钉到卷尾")
-        self.resize(1380, 940)
-        self.setMinimumSize(1180, 760)
+        # 演示模式不需要任何权限，直接建会话：开机就是"已就绪"。
+        self._session = DemoSession(delay_s=demo_delay) if demo else None
+        self._session_lock = threading.Lock()
+        self._worker: CallWorker | None = None
+        self._queued: tuple[str, dict, object] | None = None
+        self._busy = False
+        self._running = False
+        #: 演示脚本会把它设为 True：截图/无头验收没人点确认框。
+        self._auto_confirm = False
+
+        self._volumes: list[VolumeInfo] = []
+        self._volume: VolumeInfo | None = None
+        self._whole: tuple[VolumeInfo, tuple[int, ...]] | None = None
+        self._file: FileInfo | None = None
+        self._view: AnalysisView | None = None
+        self._requested = Tier.AUTO
+        self._mode = "whole"
+
+        self._file_extents: tuple[Extent, ...] = ()
+        self._plan_extents: tuple[Extent, ...] = ()
+        self._freed_extents: tuple[Extent, ...] = ()
+
+        self.setWindowTitle(f"{APP_NAME} {__version__} · 单文件卷尾归位")
+        size = self._settings.get("geometry") or [1380, 900]
+        self.resize(int(size[0]), int(size[1]))
+        self.setMinimumSize(1120, 760)
         self._build_ui()
-        self._wire()
-        QTimer.singleShot(60, self._load_volumes)
+        self._refresh_exec_state()
+        self._wire_shortcuts()
+        QTimer.singleShot(30, self._load_volumes)
 
     # ------------------------------------------------------------------
     # 装配
@@ -88,72 +113,54 @@ class MainWindow(QMainWindow):
         outer.setSpacing(0)
         outer.addWidget(self._header())
 
-        body = QHBoxLayout()
-        body.setContentsMargins(24, 12, 24, 8)
-        body.setSpacing(16)
-        body.addWidget(self._left_column())
-        body.addLayout(self._right_column(), 1)
+        body = QVBoxLayout()
+        body.setContentsMargins(22, 14, 22, 0)
+        body.setSpacing(12)
+        body.addWidget(self._drive_row())
+        body.addWidget(self._map_card(), 1)
+        body.addWidget(self._bottom_block())
         outer.addLayout(body, 1)
 
-        self.control = ControlBar(self._p)
         bar_wrap = QWidget()
         bar_wrap.setObjectName("BottomBar")
         bar_wrap.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        # 全局 QSS 在 QWidget 子类上的 background 偶尔不生效（取决于 polish 时机），
-        # 这里用 ID 选择器再钉一次：只命中这根底栏，不会传染给子控件。
         bar_wrap.setStyleSheet(
             f"#BottomBar {{ background: {self._p.panel};"
             f" border-top: 1px solid {self._p.border}; }}"
         )
         bar_layout = QHBoxLayout(bar_wrap)
-        bar_layout.setContentsMargins(24, 6, 24, 10)
-        bar_layout.addWidget(self.control)
+        bar_layout.setContentsMargins(22, 0, 22, 10)
+        self.action_bar = ActionBar(self._p)
+        bar_layout.addWidget(self.action_bar)
         outer.addWidget(bar_wrap)
 
     def _header(self) -> QWidget:
         header = QWidget()
-        header.setFixedHeight(66)
+        header.setFixedHeight(58)
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(24, 12, 24, 6)
-        layout.setSpacing(12)
+        layout.setContentsMargins(22, 10, 22, 4)
+        layout.setSpacing(10)
 
         logo = QLabel("ED")
-        logo.setFixedSize(34, 34)
+        logo.setFixedSize(32, 32)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo.setFont(mono_font(11.5))
+        logo.setFont(mono_font(11.0))
         logo.setStyleSheet(
-            f"background: {self._p.accent}; color: #07101F; border-radius: 9px; font-weight: 800;"
+            f"background: {self._p.accent}; color: #07101F; border-radius: 8px; font-weight: 800;"
         )
         layout.addWidget(logo)
 
-        title_box = QVBoxLayout()
-        title_box.setSpacing(0)
-        row = QHBoxLayout()
-        row.setSpacing(8)
         name = QLabel(APP_NAME)
-        name.setFont(ui_font(14.0, 700))
-        name.setStyleSheet(f"color: {self._p.text};")
-        ver = Pill(__version__, self._p.text_faint)
-        row.addWidget(name)
-        row.addWidget(ver)
-        row.addStretch(1)
-        title_box.addLayout(row)
-        tagline = QLabel("把一个大文件，钉到卷尾 · 单文件 / 单盘符")
-        tagline.setStyleSheet(f"color: {self._p.text_dim}; font-size: 8.5pt;")
-        title_box.addWidget(tagline)
-        layout.addLayout(title_box)
+        name.setFont(ui_font(13.5, 700))
+        layout.addWidget(name)
+        layout.addWidget(Pill(__version__, self._p.text_faint))
+        if self._demo:
+            layout.addWidget(Pill("演示 · 不写磁盘", self._p.warn))
         layout.addStretch(1)
 
-        if self._demo:
-            demo_pill = Pill("演示模式 · 不写磁盘", self._p.warn)
-            layout.addWidget(demo_pill)
 
-        self.admin_btn = QPushButton()
-        self.admin_btn.setObjectName("Ghost")
-        self.admin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.admin_btn.clicked.connect(self._on_admin_clicked)
-        layout.addWidget(self.admin_btn)
-        self._refresh_admin()
+        self.exec_pill = Pill("执行层：未连接", self._p.text_faint)
+        layout.addWidget(self.exec_pill)
 
         help_btn = QPushButton("说明")
         help_btn.setObjectName("Ghost")
@@ -162,788 +169,794 @@ class MainWindow(QMainWindow):
         layout.addWidget(help_btn)
         return header
 
-    def _left_column(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(374)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-
-        inner = QWidget()
-        layout = QVBoxLayout(inner)
-        layout.setContentsMargins(0, 0, 8, 0)
-        layout.setSpacing(10)
-
-        vol_card = Card("目标盘符")
-        self.volume_list = VolumeList(self._p)
-        vol_card.body.addWidget(self.volume_list)
-        self.vol_hint = QLabel("只列出本地固定盘与移动盘；网络盘、光驱不参与")
-        self.vol_hint.setObjectName("Hint")
-        self.vol_hint.setWordWrap(True)
-        vol_card.body.addWidget(self.vol_hint)
-        layout.addWidget(vol_card)
-
-        file_card = Card("目标文件")
-        self.file_panel = FilePanel(self._p)
-        self.file_panel.set_demo(self._demo)
-        file_card.body.addWidget(self.file_panel)
-        layout.addWidget(file_card)
-
-        tier_card = Card("档位")
-        self.tier_panel = TierPanel(self._p)
-        tier_card.body.addWidget(self.tier_panel)
-        layout.addWidget(tier_card)
-
-        layout.addStretch(1)
-
-        scroll.setWidget(inner)
-        return scroll
-
-    def _right_column(self) -> QVBoxLayout:
-        layout = QVBoxLayout()
+    def _drive_row(self) -> QWidget:
+        wrap = QWidget()
+        layout = QHBoxLayout(wrap)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
+        self.drives = DriveStrip(self._p)
+        layout.addWidget(self.drives, 1)
+        return wrap
 
-        chart_card = Card("")
-        chart_card.body.setContentsMargins(0, 0, 0, 0)
-        chart_card.layout().setContentsMargins(12, 10, 12, 10)
-        self.chart = FragChart(self._p)
-        chart_card.body.addWidget(self.chart)
-        layout.addWidget(chart_card)
+    def _map_card(self) -> QWidget:
+        card = QWidget()
+        card.setObjectName("MapCard")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        card.setStyleSheet(
+            f"#MapCard {{ background: {self._p.panel};"
+            f" border: 1px solid {self._p.border}; border-radius: 12px; }}"
+        )
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 12, 16, 10)
+        layout.setSpacing(8)
 
-        metrics = QHBoxLayout()
-        metrics.setSpacing(8)
-        self.tiles = [
-            MetricTile("碎片段数", "—", "", palette=self._p),
-            MetricTile("段间空隙", "—", "", palette=self._p),
-            MetricTile("距卷尾", "—", "", palette=self._p),
-            MetricTile("搬迁量", "—", "", palette=self._p),
-            MetricTile("预计耗时", "—", "", palette=self._p),
-        ]
-        for tile in self.tiles:
-            metrics.addWidget(tile, 1)
-        layout.addLayout(metrics)
-
-        summary_card = Card("")
-        summary_card.layout().setContentsMargins(16, 12, 16, 12)
         head = QHBoxLayout()
-        head.setSpacing(8)
-        self.tier_chip = Pill("—", self._p.text_faint)
-        self.summary_title = QLabel("还没有方案")
-        self.summary_title.setFont(ui_font(10.5, 600))
-        head.addWidget(self.tier_chip)
-        head.addWidget(self.summary_title)
+        head.setSpacing(10)
+        self.map_title = QLabel("还没有扫描磁盘")
+        self.map_title.setFont(ui_font(10.5, 600))
+        head.addWidget(self.map_title)
+        self.map_stats = QLabel("")
+        self.map_stats.setObjectName("Hint")
+        head.addWidget(self.map_stats)
         head.addStretch(1)
-        summary_card.body.addLayout(head)
-        self.summary_detail = QLabel("选一个文件，点「分析预演」。四个档位会一起算，并给出建议。")
-        self.summary_detail.setObjectName("Dim")
-        self.summary_detail.setWordWrap(True)
-        summary_card.body.addWidget(self.summary_detail)
-        self.summary_risk = QLabel("")
-        self.summary_risk.setWordWrap(True)
-        self.summary_risk.setStyleSheet(f"color: {self._p.warn}; font-size: 8.5pt;")
-        self.summary_risk.hide()
-        summary_card.body.addWidget(self.summary_risk)
-        layout.addWidget(summary_card)
 
-        log_card = Card("")
-        log_card.layout().setContentsMargins(12, 10, 12, 10)
-        self.log = LogView(self._p)
-        log_card.body.addWidget(self.log)
-        layout.addWidget(log_card, 1)
-        return layout
+        self.mode_group = QButtonGroup(card)
+        self.mode_group.setExclusive(True)
+        self.whole_btn = QPushButton("整盘")
+        self.region_btn = QPushButton("文件区")
+        for index, button in enumerate((self.whole_btn, self.region_btn)):
+            button.setCheckable(True)
+            button.setObjectName("Seg")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFixedHeight(24)
+            button.setMinimumWidth(62)
+            self.mode_group.addButton(button, index)
+            head.addWidget(button)
+        self.whole_btn.setChecked(True)
+        layout.addLayout(head)
 
-    def _wire(self) -> None:
-        self.volume_list.volumeChanged.connect(self._on_volume_changed)
-        self.file_panel.pathDropped.connect(self._on_path)
-        self.file_panel.browseRequested.connect(self._on_browse)
-        self.tier_panel.tierPicked.connect(self._on_tier_picked)
-        self.tier_panel.autoChanged.connect(self._on_auto_changed)
-        self.tier_panel.paramsChanged.connect(self._on_params_changed)
-        self.control.analyzeRequested.connect(self._analyze)
-        self.control.startRequested.connect(self._start_move)
-        self.control.stopRequested.connect(self._stop)
+        self.map = DiskMap(self._p)
+        layout.addWidget(self.map, 1)
+        self.preview = PlanPreview(self._p)
+        layout.addWidget(self.preview)
+        return card
+
+    def _bottom_block(self) -> QWidget:
+        wrap = QWidget()
+        layout = QVBoxLayout(wrap)
+        layout.setContentsMargins(0, 0, 0, 6)
+        layout.setSpacing(8)
+
+        self.file_slot = FileSlot(self._p)
+        self.file_slot.set_demo(self._demo)
+        layout.addWidget(self.file_slot)
+
+        tier_row = QHBoxLayout()
+        tier_row.setSpacing(10)
+        label = QLabel("策略")
+        label.setObjectName("Hint")
+        label.setFixedWidth(30)
+        tier_row.addWidget(label)
+        self.tiers = TierChoice(self._p)
+        tier_row.addWidget(self.tiers, 1)
+        layout.addLayout(tier_row)
+        return wrap
+
+    def _wire_shortcuts(self) -> None:
+        self.drives.picked.connect(self._on_drive_picked)
+        self.file_slot.dropped.connect(self._on_file_dropped)
+        self.file_slot.cleared.connect(self._on_file_cleared)
+        self.tiers.picked.connect(self._on_tier_picked)
+        self.action_bar.primaryClicked.connect(self._on_primary)
+        self.action_bar.stopClicked.connect(self._on_stop)
+        self.whole_btn.clicked.connect(lambda: self._set_mode("whole"))
+        self.region_btn.clicked.connect(lambda: self._set_mode("region"))
 
         for keys, slot in (
-            (QKeySequence.StandardKey.Open, self._on_browse),
-            (QKeySequence("F5"), self._analyze),
-            (QKeySequence("Ctrl+Return"), self._start_move),
+            (QKeySequence.StandardKey.Open, self._pick_file),
+            (QKeySequence("F5"), self._on_primary),
+            (QKeySequence("Ctrl+Return"), self._on_primary),
         ):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.activated.connect(slot)
 
-        self._param_timer = QTimer(self)
-        self._param_timer.setSingleShot(True)
-        self._param_timer.setInterval(450)
-        self._param_timer.timeout.connect(self._analyze)
+    # ------------------------------------------------------------------
+    # 会话
+    # ------------------------------------------------------------------
+
+    def _ensure_session(self, notify=None):
+        """拿到会话。必要的话在这里提权拉起执行层 —— 只在这个线程做。"""
+        if self._session is not None:
+            return self._session
+        with self._session_lock:
+            if self._session is not None:
+                return self._session
+            if self._demo:
+                session = DemoSession()
+            elif is_admin():
+                session = LocalSession()
+            else:
+                if notify:
+                    notify("正在请求管理员授权…")
+                pipe = new_pipe_name()
+                token = secrets.token_hex(16)
+                spawn_helper(pipe, token, os.getpid())
+                if notify:
+                    notify("等待执行层就绪…")
+                client = HelperClient(pipe, token)
+                client.connect()
+                session = RemoteSession(client)
+            self._session = session
+        return session
+
+    def _start_call(self, op: str, payload: dict, *, on_done) -> None:
+        if self._busy:
+            # 排队而不是丢弃：分析完成会立刻请求"文件区"地图，那时候上一个
+            # 线程还没走到 finished，直接丢就会永远停在整盘视图。
+            self._queued = (op, payload, on_done)
+            return
+        self._busy = True
+        self._refresh_primary()
+        worker = CallWorker(self._ensure_session, op, payload, self)
+        worker.event.connect(self._on_event)
+        worker.notice.connect(lambda text: self.action_bar.set_status(text, tone="dim"))
+        worker.done.connect(on_done)
+        worker.failed.connect(self._on_failed)
+        worker.finished.connect(self._on_worker_finished)
+        self._worker = worker
+        worker.start()
+
+    def _on_worker_finished(self) -> None:
+        self._busy = False
+        self._worker = None
+        self._refresh_exec_state()
+        self._refresh_primary()
+        queued, self._queued = self._queued, None
+        if queued is not None:
+            self._start_call(queued[0], queued[1], on_done=queued[2])
+
+    def _on_failed(self, message: str, code: str, needs_admin: bool) -> None:
+        self._busy = False
+        self._running = False
+        #: 演示脚本会把它设为 True：截图/无头验收没人点确认框。
+        self._auto_confirm = False
+        self.action_bar.set_running(False)
+        hint = ""
+        if code == "elevation_denied":
+            hint = "没有管理员权限就读不到卷位图，也就给不出落点。"
+        self.action_bar.set_status(message, tone="danger", detail=hint)
+        if needs_admin or code in ("internal", "bitmap_failed"):
+            QMessageBox.warning(self, "执行层没能完成", message)
 
     # ------------------------------------------------------------------
-    # 启动
+    # 盘与文件
     # ------------------------------------------------------------------
 
     def _load_volumes(self) -> None:
+        volumes: list[VolumeInfo] = []
+        if self._demo and self._session is not None:
+            try:
+                data = self._session.call("volumes", {}, lambda event: None)
+                volumes = [unpack_volume(v) for v in data.get("volumes", ())]
+            except Exception:  # pragma: no cover - 演示会话不该失败
+                volumes = []
+        else:
+            try:
+                volumes = enumerate_volumes()
+            except Exception:  # pragma: no cover - 极端环境
+                volumes = []
+        self._volumes = volumes
+        self.drives.set_volumes(volumes)
+        default = self._settings.get("volume") or ""
+        mounts = {v.mount_point for v in volumes}
         if self._demo:
-            self._demo_scene = build_demo_scene()
-            self._volumes = list(self._demo_scene.volumes)
-            self.volume_list.set_volumes(self._volumes)
-            volume = next(v for v in self._volumes if v.letter.startswith("I"))
-            self.volume_list.select_letter("I")
-            self._set_file(self._demo_scene.file, volume)
-            self.log.append("info", f"{APP_NAME} {__version__} 启动（演示模式）")
-            self.log.append("info", "演示卷：2.00 TiB / 64 KiB 簇，示例文件 180.0 GiB / 137 段")
-            self._analyze()
-            return
+            # 演示模式下"哪块盘有那个示例文件"是确定的，别让默认值乱选。
+            default = self._demo_mount()
+        if default not in mounts:
+            # 没记住过的盘：优先挑一块**非系统盘**。把系统盘的文件钉到卷尾
+            # 既有风险也没意义，用户拖进来的通常也不在系统盘上。
+            default = next(
+                (v.mount_point for v in volumes if not v.is_system),
+                volumes[0].mount_point if volumes else "",
+            )
+        if default and default in mounts:
+            self.drives.pick(default)
+            self._on_drive_picked(default, announce=False)
+        self._refresh_primary()
 
-        try:
-            self._volumes = enumerate_volumes()
-        except Exception as exc:
-            self._volumes = []
-            self.log.append("error", f"枚举卷失败：{exc}")
-        self.volume_list.set_volumes(self._volumes)
-        self.log.set_meta(self._diagnostics_header())
-        self.log.append("info", f"{APP_NAME} {__version__} 启动，发现 {len(self._volumes)} 个可整理卷")
-        if not self._volumes:
-            self.vol_hint.setText("没找到本地卷。")
-            return
-        last = str(self._settings.get("volume") or "")
-        if last:
-            self.volume_list.select_letter(last)
-        self.vol_hint.setText("选中后拖入该盘上的大文件；分析需要管理员权限。")
-        self._restore_tier()
-
-    def _restore_tier(self) -> None:
-        tier_value = str(self._settings.get("tier") or "auto")
-        auto = bool(self._settings.get("auto", True))
-        try:
-            tier = Tier(tier_value)
-        except ValueError:
-            tier = Tier.AUTO
-        self._requested_tier = tier if auto else (tier if tier is not Tier.AUTO else Tier.AUTO)
-        self.tier_panel.segments.setValue(int(self._settings.get("max_segments") or 4))
-        self.tier_panel.set_selected(
-            self._requested_tier if self._requested_tier is not Tier.AUTO else Tier.SAFE, auto
+    def _on_drive_picked(self, mount_point: str, *, announce: bool = True) -> None:
+        self._volume = None
+        self._whole = None
+        self._view = None
+        self._file_extents = ()
+        self._plan_extents = ()
+        self._freed_extents = ()
+        self.map.clear_overlays()
+        self.map.set_whole(
+            total_clusters=0,
+            cluster_size=0,
+            occupancy=(),
+            hint="点「扫描磁盘」读取这块盘的簇占用",
         )
+        self.preview.set_view(None)
+        self.tiers.set_attempts({}, None, 0)
+        if announce:
+            self._scan_disk(mount_point)
+        self._refresh_primary()
 
-    # ------------------------------------------------------------------
-    # 选择
-    # ------------------------------------------------------------------
-
-    def _on_browse(self) -> None:
+    def _pick_file(self) -> None:
         if self._demo:
-            volume = next((v for v in self._volumes if v.letter.startswith("I")), None)
-            if volume is None:
-                return
-            self.volume_list.select_letter("I")
-            self._set_file(self._demo_scene.file, volume)
-            self._analyze()
+            self._on_file_dropped(self._demo_path())
             return
-        path, _ = QFileDialog.getOpenFileName(self, "选择要归位的大文件", "", "所有文件 (*.*)")
+        path, _ = QFileDialog.getOpenFileName(self, "选择要搬到卷尾的文件", "")
         if path:
-            self._on_path(path)
+            self._on_file_dropped(path)
 
-    def _on_volume_changed(self, volume: VolumeInfo) -> None:
-        self.log.append("info", f"目标卷：{volume.mount_point} {volume.label}（{volume.filesystem}）")
-        if self._demo:
-            if not volume.letter.startswith("I"):
-                self._clear_file()
-                self.control.set_status("演示场景只在 I: 上", "切回 I: 可以继续看示例文件")
-                return
-            if self._demo_scene is not None:
-                self.volume_list.select_letter("I")
-                self._set_file(self._demo_scene.file, volume)
-                self._analyze()
-            return
-        if self._file is not None and os.path.normcase(self._file.mount_point) != os.path.normcase(volume.mount_point):
-            self._clear_file()
-            self.control.set_status("已切换盘符", "请拖入这块盘上的文件")
+    def _demo_scene(self):
+        if isinstance(self._session, DemoSession):
+            return self._session.scene
+        from ..core.demo import build_demo_scene
 
-    def _on_path(self, path: str) -> None:
-        if self._demo:
-            self.log.append("warning", "演示模式不读取真实磁盘；切到正常模式再选文件")
-            return
-        try:
-            file, volume = probe_file_with_volume(path)
-        except FileProbeError as exc:
-            self.file_panel.set_error(str(exc))
-            self.log.append("error", str(exc))
-            return
-        self.volume_list.select_letter(volume.letter)
-        self._set_file(file, volume)
-        self._analyze()
+        return build_demo_scene()
 
-    def _set_file(self, file: FileInfo, volume: VolumeInfo) -> None:
+    def _demo_path(self) -> str:
+        return self._demo_scene().file.path
+
+    def _demo_mount(self) -> str:
+        return self._demo_scene().volume.mount_point
+
+    def _on_scanned_volume(self, mount_point: str) -> bool:
+        return self._volume is not None and self._volume.mount_point == mount_point
+
+    def _on_file_dropped(self, path: str) -> None:
+        if self._file is not None and self._file.path == path:
+            return
+        self.file_slot.set_file(None)
+        self._view = None
+        self._plan_extents = ()
+        self.preview.set_view(None)
+        self.map.set_plan(())
+        self._start_call("probe", {"path": path}, on_done=self._on_probed)
+
+    def _on_probed(self, op: str, data: dict) -> None:
+        file = unpack_file(data["file"])
+        volume = unpack_volume(data["volume"])
         self._file = file
-        self._analysis = None
-        self._attempt = None
-        self._plan = None
-        self.file_panel.set_file(file)
-        self.chart.set_analysis(None)
-        self._reset_metrics()
-        self._update_summary(None, None, None)
-        self._set_state(UiState.READY)
-        self.control.set_status(
-            f"{os.path.basename(file.path)}",
-            f"{fmt_bytes(file.size_bytes)} · {fmt_count(file.run_count)} 段 · 分析预演看看能压到几段",
+        self.file_slot.set_file(file)
+        self._file_extents = tuple(r.extent for r in file.runs)
+        if self._on_scanned_volume(volume.mount_point):
+            self.map.set_file(self._file_extents)
+        else:
+            # LCN 是卷内编号：换一块盘就是另一套坐标，叠上去只会画错位置。
+            self.map.set_file(())
+        if self._volume is None:
+            # 还没扫盘：至少把容量信息补上，地图保持空态。
+            self.map_title.setText(
+                f"{volume.letter} {volume.label or ''} · 待扫描".strip()
+            )
+        self.action_bar.set_status(
+            f"已读取布局：{file.run_count} 段，碎片率 {fmt_percent(file.frag_ratio, digits=0)}",
+            tone="text",
+            detail="点「分析」计算落点（需要管理员权限读取卷位图）",
         )
-        self.log.append(
-            "info",
-            f"目标文件：{file.path}（{fmt_bytes(file.size_bytes)}，{file.run_count} 段，"
-            f"碎片率 {fmt_percent(file.frag_ratio)}）",
-        )
+        self._refresh_primary()
 
-    def _clear_file(self) -> None:
+    def _on_file_cleared(self) -> None:
         self._file = None
-        self._analysis = None
-        self._attempt = None
-        self._plan = None
-        self.file_panel.set_file(None)
-        self.chart.set_analysis(None)
-        self.tier_panel.clear()
-        self._reset_metrics()
-        self._update_summary(None, None, None)
-        self._set_state(UiState.EMPTY)
+        self._view = None
+        self._file_extents = ()
+        self._plan_extents = ()
+        self.map.clear_overlays()
+        self.preview.set_view(None)
+        self.tiers.set_attempts({}, None, 0)
+        self.action_bar.set_status("已清除目标文件", tone="dim")
+        self.action_bar.set_progress(None)
+        self._refresh_primary()
 
     # ------------------------------------------------------------------
-    # 分析
+    # 扫描与分析
     # ------------------------------------------------------------------
 
-    def _params(self) -> PlanParams:
-        return PlanParams(max_segments=int(self.tier_panel.segments.value()))
+    def _scan_disk(self, mount_point: str | None = None) -> None:
+        mount = mount_point or self.drives.current()
+        if not mount:
+            return
+        self.action_bar.set_status(f"正在扫描 {mount}…", tone="dim", detail="读取卷位图")
+        self._start_call("scan", {"mount": mount}, on_done=self._on_scanned)
+
+    def _on_scanned(self, op: str, data: dict) -> None:
+        volume = unpack_volume(data["volume"])
+        occupancy = tuple(int(v) for v in data.get("occupancy", ()))
+        self._volume = volume
+        self._whole = (volume, occupancy)
+        self._mode = "whole"
+        self.whole_btn.setChecked(True)
+        self.map.set_whole(
+            total_clusters=volume.total_clusters,
+            cluster_size=volume.cluster_size,
+            occupancy=occupancy,
+            hint="",
+        )
+        if self._file is not None:
+            self.map.set_file(self._file_extents)
+        used = 1.0 - (volume.free_clusters / volume.total_clusters if volume.total_clusters else 0)
+        self.map_title.setText(f"{volume.letter} {volume.label}".strip())
+        self.map_stats.setText(
+            f"{fmt_bytes(volume.total_bytes)} · {volume.filesystem} · "
+            f"{fmt_bytes(volume.cluster_size)}/簇 · 已用 {fmt_percent(used, digits=0)} · "
+            f"扫描 {data.get('elapsed_s', 0):.1f}s"
+        )
+        self.action_bar.set_status(
+            f"{volume.letter} 扫描完成", tone="text",
+            detail=f"空闲 {fmt_bytes(volume.free_bytes)}；从盘上选一个文件开始",
+        )
+        self._settings["volume"] = volume.mount_point
+        save_settings(self._settings)
+        self._refresh_primary()
 
     def _analyze(self) -> None:
         if self._file is None:
+            self._pick_file()
             return
-        if self._state in (UiState.ANALYZING, UiState.MOVING):
+        if self._volume is None:
+            self._scan_disk()
             return
-        self._cancel_workers()
-        self._generation += 1
-        gen = self._generation
+        if self._volume.mount_point != self._file.mount_point:
+            # 用户把文件拖进来时没有先选盘：切到文件所在的盘再分析。
+            self.drives.pick(self._file.mount_point)
+            self._scan_disk(self._file.mount_point)
+            return
+        payload = {
+            "path": self._file.path,
+            "tier": self._requested.value,
+            "max_segments": int(self._settings.get("max_segments") or 4),
+        }
+        self.action_bar.set_status("正在分析…", tone="dim", detail="读位图 → 规划四个档位")
+        self._start_call("analyze", payload, on_done=self._on_analyzed)
 
-        self._set_state(UiState.ANALYZING)
-        self.control.set_status("分析中…", "读取卷位图（只读）")
-        self.control.set_progress(-1, "读取卷位图（只读）")
-        self.chart.set_analysis(None)
-        self.log.append("info", "开始分析：读文件簇映射 + 读卷位图 + 跑四个档位")
+    def _on_analyzed(self, op: str, data: dict) -> None:
+        view = unpack_analysis(data["analysis"])
+        self._apply_view(view)
+        self._auto_zoom(view)
 
-        worker = AnalyzeWorker(
-            self._file.path,
-            self._requested_tier,
-            self._params(),
-            demo=self._demo,
-            parent=self,
+    def _apply_view(self, view: AnalysisView) -> None:
+        self._view = view
+        self._file = view.file
+        self._file_extents = tuple(r.extent for r in view.file.runs)
+        self._plan_extents = view.plan.after_runs if view.plan else ()
+        self.map.set_file(self._file_extents)
+        self.map.set_plan(self._plan_extents if view.plan else ())
+        self.map.set_blockers(view.blocker_extents)
+        self.file_slot.set_file(view.file)
+        self.tiers.set_attempts(
+            view.attempts,
+            view.requested_tier,
+            view.volume.cluster_size,
+            auto_choice=view.chosen_tier if view.requested_tier is Tier.AUTO else None,
         )
-        worker.stageChanged.connect(lambda text: self._on_stage(gen, text))
-        worker.scanProgress.connect(lambda n, path: self._on_scan(gen, n, path))
-        worker.completed.connect(lambda analysis: self._on_analysis(gen, analysis))
-        worker.failed.connect(lambda msg, admin: self._on_analysis_failed(gen, msg, admin))
-        worker.finished.connect(lambda: self._cleanup_worker(worker))
-        self._analyze_worker = worker
-        worker.start()
+        self.preview.set_view(view)
+        text, tone, detail = self._summary(view)
+        self.action_bar.set_status(text, tone=tone, detail=detail)
+        self._refresh_primary()
 
-    def _on_stage(self, gen: int, text: str) -> None:
-        if gen != self._generation:
-            return
-        self.control.set_status("分析中…", text)
-        self.control.set_progress(-1, text)
-
-    def _on_scan(self, gen: int, count: int, path: str) -> None:
-        if gen != self._generation:
-            return
-        self.control.set_status("扫描卷尾挡路文件…", f"已检查 {fmt_count(count)} 个文件")
-        self.control.set_progress(-1, f"已检查 {fmt_count(count)} 个文件 · {os.path.basename(path)}")
-
-    def _on_analysis(self, gen: int, analysis: Analysis) -> None:
-        if gen != self._generation:
-            return
-        self._analysis = analysis
-        self._needs_admin = False
-        self._requested_tier = analysis.requested_tier
-        self.chart.set_analysis(analysis)
-        self.tier_panel.set_attempts(
-            analysis.attempts,
-            analysis.chosen_tier if analysis.requested_tier is Tier.AUTO else None,
-            analysis.volume.cluster_size,
-        )
-        self.tier_panel.set_selected(
-            analysis.chosen_tier if analysis.requested_tier is Tier.AUTO else analysis.requested_tier,
-            analysis.requested_tier is Tier.AUTO,
+    def _summary(self, view: AnalysisView) -> tuple[str, str, str]:
+        plan = view.plan
+        if plan is None:
+            attempt = view.attempts.get(view.chosen_tier)
+            note = view.note or (attempt.reason if attempt is not None else "")
+            return "没有可行方案", "danger", note
+        if not plan.ops:
+            return "已经单段贴尾，不需要搬", "ok", "文件本来就连续并在卷尾"
+        where = "贴卷尾" if plan.distance_after == 0 else f"距尾 {fmt_bytes(plan.distance_after * view.volume.cluster_size)}"
+        extra = ""
+        if plan.blockers:
+            extra = f"；先挪走 {len(plan.blockers)} 个挡路文件 {fmt_bytes(plan.blocker_bytes)}"
+        tone = "text" if view.chosen_tier is not Tier.CLEAR else "warn"
+        return (
+            f"方案：{plan.segments_after} 段 · {where} · 搬 {fmt_bytes(plan.moved_bytes)}{extra}",
+            tone,
+            view.note,
         )
 
-        for tier in (Tier.SAFE, Tier.BALANCED, Tier.COMPACT, Tier.CLEAR):
-            attempt = analysis.attempts.get(tier)
-            if attempt is None:
-                continue
-            if attempt.feasible:
-                self.log.append(
-                    "info",
-                    f"档位 {TIER_LABELS[tier]}：可行 · {attempt.segments_after} 段"
-                    + (f" · 额外搬 {len(attempt.blockers)} 个文件 {fmt_bytes(attempt.blocker_bytes)}" if attempt.blockers else ""),
+    def _auto_zoom(self, view: AnalysisView) -> None:
+        volume = view.volume
+        ratio = view.file.span_clusters / max(1, volume.total_clusters)
+        if ratio < ZOOM_BELOW:
+            self._set_mode("region")
+        elif self._mode == "region":
+            self._set_mode("whole")
+
+    def _set_mode(self, mode: str) -> None:
+        if mode == self._mode and (self.map.mode == mode):
+            return
+        if mode == "whole":
+            self._mode = "whole"
+            self.whole_btn.setChecked(True)
+            if self._whole is not None:
+                volume, occupancy = self._whole
+                self.map.set_whole(
+                    total_clusters=volume.total_clusters,
+                    cluster_size=volume.cluster_size,
+                    occupancy=occupancy,
                 )
-            else:
-                self.log.append("debug", f"档位 {TIER_LABELS[tier]}：不可行 — {attempt.reason}")
-
-        for warning in analysis.warnings:
-            self.log.append("warning", warning)
-        if analysis.note:
-            self.log.append("info", analysis.note)
-
-        attempt = analysis.attempts.get(analysis.chosen_tier) if analysis.chosen_tier is not Tier.AUTO else None
-        self._apply_attempt(analysis.chosen_tier, attempt, analysis.plan, log_choice=True)
-        self._set_state(UiState.PLANNED if self._plan and self._plan.ops else UiState.NO_PLAN)
-        if analysis.plan is not None and not analysis.plan.ops:
-            self._set_state(UiState.NO_PLAN)
-            self.control.set_status("无需搬迁", analysis.note or "这个文件已经贴尾且连续")
-
-    def _apply_attempt(
-        self,
-        tier: Tier,
-        attempt: TierPlan | None,
-        plan: Plan | None,
-        *,
-        log_choice: bool = False,
-    ) -> None:
-        self._attempt = attempt
-        self._plan = plan
-        self.chart.set_attempt(attempt)
-
-        if plan is not None and not plan.ops:
-            # 已经单段贴尾：零操作计划，不是"没有方案"。
-            self._set_state(UiState.NO_PLAN)
-            self.control.set_progress(None)
-            self.control.set_status("无需搬迁", plan.notes[0] if plan.notes else "这个文件已经贴尾且连续")
-            self._update_summary(self._analysis, attempt, plan)
-            self._update_metrics(self._analysis, plan)
             return
-
-        if plan is not None and attempt is not None and attempt.feasible:
-            self._set_state(UiState.PLANNED)
-            est = estimate_seconds(plan)
-            self.control.set_status(
-                f"方案就绪 · {TIER_LABELS[attempt.tier]}"
-                + (" · 已贴尾" if attempt.distance_after == 0 else ""),
-                f"{attempt.segments_after} 段 · 搬 {fmt_bytes(plan.moved_bytes)} · 预计 {fmt_duration(est)}",
-            )
-            self.control.set_progress(None)
-            if log_choice:
-                self.log.append("info", f"选定：{TIER_LABELS[attempt.tier]}（{attempt.tier.value}）")
-        elif attempt is not None:
-            self._set_state(UiState.NO_PLAN)
-            self.control.set_status(f"{TIER_LABELS[attempt.tier]} 不可行", attempt.reason)
-            self.control.set_progress(None)
-            self.log.append("warning", f"{TIER_LABELS[attempt.tier]} 不可行：{attempt.reason}")
-        else:
-            self._set_state(UiState.NO_PLAN if self._analysis else UiState.READY)
-            self.control.set_status("没有可行方案", "四个档位都不成立，换个小一点的文件或另一块盘")
-            self.control.set_progress(None)
-
-        self._update_summary(self._analysis, attempt, plan)
-        self._update_metrics(self._analysis, plan)
-
-    def _on_analysis_failed(self, gen: int, message: str, needs_admin: bool) -> None:
-        if gen != self._generation:
+        if self._file is None or self._volume is None:
+            self._mode = "whole"
+            self.whole_btn.setChecked(True)
             return
-        self._set_state(UiState.READY)
-        self.control.set_progress(None)
-        self.control.set_status("分析没做成", message)
-        self.log.append("error", message)
-        if needs_admin:
-            self._needs_admin = True
-            self._offer_elevation(message)
+        span = self._file.span_clusters
+        margin = max(1, int(span * 0.04))
+        start = max(0, self._file.first_lcn - margin)
+        length = min(self._volume.total_clusters - start, span + margin * 2)
+        self._mode = "region"
+        self.region_btn.setChecked(True)
+        payload = {"start": start, "length": length, "buckets": 1024}
+        self._start_call("map", payload, on_done=self._on_region)
 
-    def _cleanup_worker(self, worker) -> None:
-        if self._analyze_worker is worker:
-            self._analyze_worker = None
-
-    # ------------------------------------------------------------------
-    # 档位切换
-    # ------------------------------------------------------------------
-
-    def _on_tier_picked(self, tier) -> None:
-        self._requested_tier = tier if isinstance(tier, Tier) else Tier.AUTO
-        self._select_tier(self._requested_tier)
-
-    def _on_auto_changed(self, checked: bool) -> None:
-        if checked:
-            self._requested_tier = Tier.AUTO
-            self._select_tier(Tier.AUTO)
-        else:
-            tier = self._analysis.chosen_tier if self._analysis else Tier.SAFE
-            if tier is Tier.AUTO:
-                tier = Tier.SAFE
-            self._requested_tier = tier
-            self._select_tier(tier)
-
-    def _on_params_changed(self) -> None:
-        if self._file is None:
-            return
-        self._param_timer.start()
-
-    def _select_tier(self, tier: Tier) -> None:
-        analysis = self._analysis
-        if analysis is None:
-            self._analyze()
-            return
-        if tier is Tier.CLEAR and analysis.blockers is None:
-            # 清场档需要扫描挡路文件，这个结果不能从缓存里编。
-            self._analyze()
-            return
-
-        if tier is Tier.AUTO:
-            chosen, attempt = choose_attempt(analysis.attempts, Tier.AUTO, self._params())
-            if attempt is None and analysis.blockers is None:
-                self._analyze()
-                return
-        else:
-            chosen, attempt = tier, analysis.attempts.get(tier)
-
-        plan: Plan | None = None
-        if attempt is not None and attempt.feasible:
-            try:
-                plan = make_plan(analysis.volume, analysis.file, attempt, analysis.free)
-            except PlanError as exc:
-                self.log.append("error", f"计划自检失败：{exc}")
-                attempt = None
-
-        self.tier_panel.set_selected(chosen if chosen is not Tier.AUTO else Tier.SAFE, tier is Tier.AUTO)
-        self.tier_panel.set_attempts(
-            analysis.attempts,
-            chosen if tier is Tier.AUTO else None,
-            analysis.volume.cluster_size,
+    def _on_region(self, op: str, data: dict) -> None:
+        self.map.set_region(
+            start=int(data["start"]),
+            length=int(data["length"]),
+            occupancy=tuple(int(v) for v in data.get("occupancy", ())),
         )
-        self._apply_attempt(chosen, attempt, plan, log_choice=True)
+        self.map.set_file(self._file_extents)
+        if self._view is not None and self._view.plan is not None:
+            self.map.set_plan(self._plan_extents)
+        self._refresh_primary()
+
+    def _on_tier_picked(self, tier: Tier) -> None:
+        if self._busy or self._running:
+            self.tiers.set_chosen(self._requested if self._requested is not Tier.AUTO else Tier.AUTO)
+            return
+        self._requested = tier
+        self._settings["tier"] = tier.value
+        if self._view is None:
+            self.tiers.set_chosen(tier)
+            return
+        self._start_call("tier", {"tier": tier.value}, on_done=self._on_tier_result)
+
+    def _on_tier_result(self, op: str, data: dict) -> None:
+        view = unpack_analysis(data["analysis"])
+        self._apply_view(view)
 
     # ------------------------------------------------------------------
     # 执行
     # ------------------------------------------------------------------
 
+    def _on_primary(self) -> None:
+        if self._busy or self._running:
+            return
+        if self._volume is None:
+            self._scan_disk()
+        elif self._file is None:
+            self._pick_file()
+        elif self._view is None:
+            self._analyze()
+        else:
+            self._start_move()
+
     def _start_move(self) -> None:
-        if self._plan is None or self._state is not UiState.PLANNED:
+        view = self._view
+        if view is None or view.plan is None or not view.plan.ops:
             return
-        plan = self._plan
-        volume = plan.volume
+        plan = view.plan
+        if plan.blockers and not self._auto_confirm:
+            names = "\n".join(f"· {name}" for name in plan.blockers[:6])
+            more = f"\n…还有 {len(plan.blockers) - 6} 个" if len(plan.blockers) > 6 else ""
+            box = QMessageBox(self)
+            box.setWindowTitle("清场档会搬动其它文件")
+            box.setText(
+                f"为了在卷尾腾出 {fmt_bytes(plan.target_span * view.volume.cluster_size)} 连续空间，"
+                f"需要先把 {len(plan.blockers)} 个文件（共 {fmt_bytes(plan.blocker_bytes)}）挪到别处。"
+            )
+            box.setInformativeText(names + more)
+            box.setIcon(QMessageBox.Icon.Warning)
+            yes = box.addButton("继续整理", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() != yes:
+                self.action_bar.set_status("已取消", tone="dim")
+                return
 
-        if volume.is_system:
-            text, ok = QInputDialog.getText(
+        self._running = True
+        self._freed_extents = ()
+        self._plan_extents = plan.after_runs
+        # 搬的时候看"整体"：绿块在卷尾，蓝色从原位置消失、在卷尾一格格长出来。
+        # 文件区视图在这是反的 —— 落点通常不在视野里，只能看到蓝色变青色。
+        self._set_mode("whole")
+        self.map.set_file(self._file_extents)
+        self.map.set_freed(())
+        self.map.set_plan(plan.after_runs)
+        self.action_bar.set_running(True)
+        self.action_bar.set_progress(0.0)
+        self.action_bar.set_accent(self._p.accent)
+        self.action_bar.set_status("正在整理…", tone="text", detail="每搬完一段会更新地图")
+        self._refresh_primary()
+        self._start_call("apply", {}, on_done=self._on_applied)
+
+    def _on_stop(self) -> None:
+        if not self._running:
+            return
+        session = self._session
+        if session is None:
+            return
+        try:
+            session.call("cancel", {}, lambda event: None)
+        except Exception as exc:  # pragma: no cover - 取消失败不阻塞界面
+            self.action_bar.set_status(f"取消失败：{exc}", tone="warn")
+            return
+        self.action_bar.set_status("正在停止…", tone="warn", detail="当前这一段搬完就停")
+
+    def _on_applied(self, op: str, data: dict) -> None:
+        self._running = False
+        self.action_bar.set_running(False)
+        report = data.get("report") or {}
+        ok = bool(report.get("ok"))
+        view_volume = self._volume or (self._view.volume if self._view else None)
+        runs = report.get("final_runs") or []
+        self._plan_extents = ()
+        self.map.set_plan(())
+        self.map.set_freed(self._freed_extents)
+        if runs:
+            self._file_extents = tuple(Extent(int(lcn), int(count)) for _vcn, lcn, count in runs)
+            self.map.set_file(self._file_extents)
+            self._refresh_file_card()
+        if ok:
+            self._set_mode("whole")
+            self.map.set_file(self._file_extents)
+            self.action_bar.set_accent(self._p.ok)
+            self.action_bar.set_progress(1.0)
+            detail = f"{len(runs)} 段 · 用时 {fmt_duration(float(report.get('duration_s', 0)))}"
+            self.action_bar.set_status("整理完成", tone="ok", detail=detail)
+            self._view = None
+            self.tiers.set_placeholder("已完成")
+            # 对比条别清空：搬完的"现在"就是刚才的"之后"，这是最有力的验证。
+            if self._file is not None and view_volume is not None:
+                self.preview.set_view(
+                    AnalysisView(
+                        volume=view_volume,
+                        file=self._file,
+                        attempts={},
+                        requested_tier=Tier.AUTO,
+                        chosen_tier=Tier.AUTO,
+                        plan=None,
+                        occupancy=(),
+                    )
+                )
+        else:
+            self.action_bar.set_accent(self._p.danger)
+            self.action_bar.set_status(
+                report.get("label", "未完成"),
+                tone="danger",
+                detail=str(report.get("message", "")),
+            )
+            self.action_bar.set_progress(0.0)
+            self._view = None
+            QMessageBox.warning(
                 self,
-                "确认系统卷操作",
-                f"目标卷是系统盘 {volume.letter}。搬簇会改动文件在盘上的位置。\n"
-                f"先备份。确认请输入盘符字母 {volume.letter.rstrip(':')}：",
+                "整理没有全部完成",
+                f"{report.get('message', '')}\n\n已完成 {report.get('ops_done', 0)}/"
+                f"{report.get('ops_total', 0)} 段。已完成的段保持有效。",
             )
-            if not ok or text.strip().upper() != volume.letter.rstrip(":").upper():
-                self.log.append("warning", "系统卷确认未通过，已取消")
-                return
-
-        if plan.blockers:
-            ok = self._confirm(
-                "清场会动别的文件",
-                f"为了在卷尾腾出整段空间，需要先把 {len(plan.blockers)} 个文件的 "
-                f"{fmt_bytes(plan.blocker_bytes)} 挪到卷的前半段。\n"
-                f"这些文件会被搬簇（内容不变，位置变化）。确定继续？",
-            )
-            if not ok:
-                self.log.append("warning", "用户取消了清场方案")
-                return
-        else:
-            ok = self._confirm(
-                "开始归位",
-                f"{os.path.basename(plan.file.path)}\n"
-                f"{fmt_bytes(plan.moved_bytes)}，{len(plan.ops)} 段，预计 {fmt_duration(estimate_seconds(plan))}。\n"
-                "过程中请勿对这块盘做大量写入。",
-            )
-            if not ok:
-                return
-
-        self._cancel_workers()
-        self._generation += 1
-        self._set_state(UiState.MOVING)
-        self.control.set_status("搬运中…", "正在搬第 1 段")
-        self.control.set_progress(0.0)
-        self.chart.set_final(None)
-        self.log.append(
-            "info",
-            f"开始搬运：{len(plan.ops)} 段，共 {fmt_bytes(plan.moved_bytes)}，计划指纹 {plan.plan_hash}",
-        )
-
-        worker = RunWorker(
-            self._analysis,
-            plan,
-            demo=self._demo,
-            delay_s=0.08 if self._demo else 0.0,
-            parent=self,
-        )
-        worker.progressed.connect(self._on_progress)
-        worker.completed.connect(self._on_run_done)
-        worker.failed.connect(self._on_run_failed)
-        worker.finished.connect(lambda: self._cleanup_run(worker))
-        self._run_worker = worker
-        worker.start()
-
-    def _on_progress(self, progress) -> None:
-        if self._state is not UiState.MOVING:
-            return
-        sub = (
-            f"{fmt_bytes(progress.done_clusters * (self._plan.volume.cluster_size if self._plan else 0))}"
-            f" / {fmt_bytes(progress.total_clusters * (self._plan.volume.cluster_size if self._plan else 0))}"
-            f" · {progress.rate_mib_s:.0f} MiB/s"
-            + (f" · 剩余 {fmt_duration(progress.eta_s)}" if progress.eta_s else "")
-        )
-        self.control.set_status("搬运中…", sub)
-        self.control.set_progress(progress.fraction, sub)
-
-    def _on_run_done(self, report) -> None:
-        self._set_state(UiState.FINISHED)
-        self.control.set_progress(None)
-        if report.final_runs:
-            self.chart.set_final(report.final_runs)
-        state = report.state
-        if state.value == "done":
-            self.control.set_status("已完成", report.message)
-            self.log.append("info", f"搬运完成：{report.ops_done}/{report.ops_total} 段 · {report.message}")
-        elif state.value == "cancelled":
-            self.control.set_status("已取消", report.message)
-            self.log.append("warning", f"搬运取消：{report.message}")
-        else:
-            self.control.set_status(state.label, report.message)
-            self.log.append("error", f"搬运{state.label}：{report.message}")
-            for line in report.failed_ops:
-                self.log.append("error", line)
-            QMessageBox.warning(self, "搬运没有全部完成", f"{report.message}\n\n细节已写入日志，可点「复制诊断」。")
-        self._update_after_run(report)
-
-    def _on_run_failed(self, message: str) -> None:
-        self._set_state(UiState.PLANNED)
-        self.control.set_progress(None)
-        self.control.set_status("执行失败", message)
-        self.log.append("error", message)
-
-    def _cleanup_run(self, worker) -> None:
-        if self._run_worker is worker:
-            self._run_worker = None
-
-    def _stop(self) -> None:
-        if self._analyze_worker is not None and self._analyze_worker.isRunning():
-            self._analyze_worker.cancel()
-            self.log.append("warning", "已请求停止分析")
-        if self._run_worker is not None and self._run_worker.isRunning():
-            self._run_worker.cancel()
-            self.control.set_status("正在停止…", "当前这一段搬完就停，已完成的部分保持有效")
-            self.log.append("warning", "已请求停止搬运（当前段搬完生效）")
-
-    def _update_after_run(self, report) -> None:
-        if not report.final_runs or self._analysis is None:
-            return
-        runs = report.final_runs
-        self.tiles[0].set_values(
-            value=f"{len(runs)} 段",
-            sub=f"搬运前 {self._analysis.file.run_count} 段",
-            accent=self._p.ok if len(runs) == 1 else self._p.warn,
-        )
-        self.tiles[2].set_values(
-            value=fmt_bytes(max(0, self._analysis.volume.total_clusters - max(r.lcn + r.count for r in runs)) * self._analysis.volume.cluster_size),
-            sub="搬运后距卷尾",
-        )
-        if not self._demo:
-            # 卷的空闲量不会因为搬簇变化，但别的程序可能在跑；刷新一下更诚实。
-            try:
-                from ..core.volumes import probe_volume
-
-                volume = probe_volume(self._analysis.volume.mount_point)
-                if volume is not None:
-                    self.volume_list.update_volume(volume)
-            except Exception:
-                pass
+        self._refresh_primary()
 
     # ------------------------------------------------------------------
-    # 展示
+    # 事件
     # ------------------------------------------------------------------
 
-    def _reset_metrics(self) -> None:
-        for tile in self.tiles:
-            tile.set_values(value="—", sub="", accent=None)
-
-    def _update_metrics(self, analysis: Analysis | None, plan: Plan | None) -> None:
-        if analysis is None:
-            self._reset_metrics()
-            return
-        f = analysis.file
-        cluster = analysis.volume.cluster_size
-        before_seg = f.run_count
-        after_seg = plan.segments_after if plan else 0
-        self.tiles[0].set_values(
-            value=f"{before_seg}",
-            sub=f"→ {after_seg} 段" if plan else "→ 无方案",
-            accent=self._p.accent if plan else self._p.text,
-            tooltip=f"当前 {before_seg} 段" + (f"，搬完 {after_seg} 段" if plan else ""),
-        )
-        self.tiles[1].set_values(
-            value=fmt_bytes(f.gap_clusters * cluster),
-            sub=f"碎片率 {fmt_percent(f.frag_ratio)}",
-            tooltip="段与段之间的空隙总量（文件自身跨度内）",
-        )
-        after_gap = plan.distance_after * cluster if plan else 0
-        self.tiles[2].set_values(
-            value=fmt_bytes(f.tail_gap_bytes),
-            sub=f"→ {fmt_bytes(after_gap)}" if plan else "→ 无方案",
-            accent=self._p.ok if plan and after_gap == 0 else None,
-            tooltip="文件末尾到卷尾的距离；0 表示贴尾",
-        )
-        self.tiles[3].set_values(
-            value=fmt_bytes(plan.moved_bytes) if plan else "—",
-            sub=f"{fmt_count(plan.moved_clusters)} 簇" if plan else "含清场额外搬运",
-        )
-        self.tiles[4].set_values(
-            value=fmt_duration(estimate_seconds(plan)) if plan else "—",
-            sub="按 400 MiB/s 估算",
-        )
-
-    def _update_summary(self, analysis: Analysis | None, attempt: TierPlan | None, plan: Plan | None) -> None:
-        if analysis is not None and plan is not None and not plan.ops:
-            self.tier_chip.setText("—")
-            self.tier_chip.set_color(self._p.ok)
-            self.summary_title.setText("无需搬迁")
-            self.summary_detail.setText(plan.notes[0] if plan.notes else "文件已经单段贴尾。")
-            self.summary_risk.hide()
-            return
-        if analysis is None or attempt is None:
-            self.tier_chip.setText("—")
-            self.tier_chip.set_color(self._p.text_faint)
-            self.summary_title.setText("还没有方案")
-            self.summary_detail.setText("选一个文件，点「分析预演」。四个档位会一起算，并给出建议。")
-            self.summary_risk.hide()
-            return
-
-        self.tier_chip.setText(TIER_LABELS[attempt.tier])
-        self.tier_chip.set_color(self._p.ok if attempt.feasible else self._p.warn)
-        if plan is not None:
-            self.summary_title.setText(
-                f"{plan.segments_after} 段 · 落点 LCN {fmt_count(plan.target_lcn)}"
-                + (" · 贴尾" if attempt.distance_after == 0 else f" · 距卷尾 {fmt_bytes(attempt.distance_after * analysis.volume.cluster_size)}")
+    def _on_event(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "stage":
+            self.action_bar.set_status(str(event.get("text", "")), tone="dim")
+        elif kind == "scan":
+            self.action_bar.set_status(
+                "正在扫描卷尾挡路文件…",
+                tone="dim",
+                detail=f"已看 {int(event.get('seen', 0)):,} 个文件",
             )
-        else:
-            self.summary_title.setText(f"{TIER_LABELS[attempt.tier]} 不可行")
-
-        lines = list(attempt.notes) if attempt.feasible else [attempt.reason]
-        if attempt.feasible and plan is not None:
-            lines.append(
-                f"按 400 MiB/s 估算约 {fmt_duration(estimate_seconds(plan))}；实际取决于盘的类型与占用。"
+        elif kind == "progress":
+            fraction = 0.0
+            total = float(event.get("total_clusters") or 0)
+            if total > 0:
+                fraction = float(event.get("done_clusters") or 0) / total
+            self.action_bar.set_progress(fraction)
+            eta = float(event.get("eta_s") or 0)
+            self.action_bar.set_status(
+                f"正在搬簇 {fraction * 100:.0f}%",
+                tone="text",
+                detail=(
+                    f"{float(event.get('rate_mib_s') or 0):.0f} MiB/s · "
+                    f"剩余 {fmt_duration(eta)}"
+                ),
             )
-        self.summary_detail.setText(" ".join(x for x in lines if x))
+        elif kind == "op_start":
+            index = int(event.get("index") or 0)
+            total = int(event.get("total") or 0)
+            role = "目标文件" if event.get("role") == "target" else "挡路文件"
+            self.action_bar.set_status(f"第 {index}/{total} 段 · {role}", tone="text")
+        elif kind == "op_done":
+            self._on_op_done(event)
 
-        risks = []
-        if plan is not None and plan.blockers:
-            risks.append(f"会额外搬动 {len(plan.blockers)} 个文件，共 {fmt_bytes(plan.blocker_bytes)}。")
-        if analysis.volume.is_system:
-            risks.append("目标在系统卷上，开始前需要手输盘符确认。")
-        if analysis.blockers is None and analysis.chosen_tier is Tier.AUTO and plan is None:
-            risks.append("没有档位可行：卷尾附近缺少足够空间。")
-        if risks:
-            self.summary_risk.setText(" ".join(risks))
-            self.summary_risk.show()
-        else:
-            self.summary_risk.hide()
-
-    def _set_state(self, state: UiState) -> None:
-        self._state = state
-        self.control.sync_state(state)
-
-    def _refresh_admin(self) -> None:
-        admin = is_admin()
-        if self._demo:
-            self.admin_btn.setText("演示身份")
-            self.admin_btn.setToolTip("演示模式不写磁盘，不需要管理员")
-            self.admin_btn.setEnabled(False)
+    def _on_op_done(self, event: dict) -> None:
+        count = int(event.get("count") or 0)
+        src = int(event.get("src_lcn") or 0)
+        dst = int(event.get("dst_lcn") or 0)
+        if count <= 0:
             return
-        self.admin_btn.setText("管理员" if admin else "普通用户 · 点此提权")
-        self.admin_btn.setStyleSheet(
-            f"color: {self._p.ok if admin else self._p.warn};"
-            "border: 1px solid transparent; padding: 4px 8px;"
+        if event.get("role") == "target":
+            self._file_extents = _replace(self._file_extents, src, count, dst)
+            self._plan_extents = _subtract(self._plan_extents, dst, count)
+            self.map.set_file(self._file_extents)
+            self.map.set_plan(self._plan_extents)
+        if src:
+            self._freed_extents = tuple(sorted([*self._freed_extents, Extent(src, count)], key=lambda e: e.start))
+            self.map.set_freed(self._freed_extents)
+
+    def _refresh_file_card(self) -> None:
+        """用最终布局刷新文件卡：搬完之后段数应当变成计划值。"""
+        old = self._file
+        if old is None:
+            return
+        runs = tuple(
+            FileRun(vcn=index, lcn=extent.start, count=extent.length)
+            for index, extent in enumerate(self._file_extents)
         )
-        self.admin_btn.setToolTip(
-            "当前具备管理员权限，可以打开卷句柄" if admin else "读取卷位图与搬簇都需要管理员；点击以管理员身份重启"
+        size = sum(r.count for r in runs) * max(1, old.cluster_size)
+        rebuilt = FileInfo.build(
+            path=old.path,
+            mount_point=old.mount_point,
+            device_path=old.device_path,
+            size_bytes=max(size, old.size_bytes),
+            cluster_size=old.cluster_size,
+            runs=runs,
+            attributes=old.attributes,
+            mtime_ns=old.mtime_ns,
+            has_sparse=old.has_sparse,
+            volume_clusters=old.volume_clusters,
         )
+        self._file = rebuilt
+        self.file_slot.set_file(rebuilt)
 
-    def _on_admin_clicked(self) -> None:
-        if is_admin():
+    # ------------------------------------------------------------------
+    # 状态
+    # ------------------------------------------------------------------
+
+    def _refresh_primary(self) -> None:
+        bar = self.action_bar
+        if self._running:
+            bar.set_primary("正在整理…", enabled=False)
+            bar.set_running(True)
             return
-        ok = self._confirm("以管理员身份重启", "重启后当前选择会丢失。确定继续？")
-        if not ok:
+        if self._busy:
+            bar.set_primary("处理中…", enabled=False)
             return
-        if relaunch_as_admin():
-            QApplication.quit()
+        bar.set_running(False)
+        if self._volume is None:
+            bar.set_primary("扫描磁盘", enabled=bool(self._volumes))
+        elif self._file is None:
+            bar.set_primary("选择文件…", enabled=True)
+        elif self._view is None:
+            bar.set_primary("分析", enabled=True)
+        elif self._view.plan is None:
+            bar.set_primary("没有可行方案", enabled=False)
+        elif not self._view.plan.ops:
+            bar.set_primary("无需搬迁", enabled=False)
         else:
-            QMessageBox.warning(self, "提权失败", "没能发起提权。请右键 exe → 以管理员身份运行。")
+            label = "开始整理" if self._view.chosen_tier is not Tier.CLEAR else "清场并整理"
+            bar.set_primary(label, enabled=True)
 
-    def _offer_elevation(self, message: str) -> None:
-        box = QMessageBox(self)
-        box.setWindowTitle("需要管理员权限")
-        box.setText("分析需要读取卷位图，而打开卷句柄需要管理员权限。")
-        box.setInformativeText(message)
-        yes = box.addButton("以管理员身份重启", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("稍后", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() == yes:
-            if relaunch_as_admin():
-                QApplication.quit()
+    def _refresh_exec_state(self) -> None:
+        session = self._session
+        if session is None:
+            text, color = "执行层：未连接", self._p.text_faint
+        elif isinstance(session, DemoSession):
+            text, color = "演示模式", self._p.warn
+        elif isinstance(session, LocalSession):
+            text, color = "本进程已提权", self._p.ok
+        else:
+            info = getattr(session, "info", {}) or {}
+            if info.get("elevated"):
+                text, color = "执行层：已连接 · 管理员", self._p.ok
+            else:
+                text, color = "执行层：已连接 · 未提权", self._p.warn
+        self.exec_pill.setText(text)
+        self.exec_pill.set_color(color)
+
+    # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # 演示脚本：截图与无头验收用，普通使用不会走到这里
+    # ------------------------------------------------------------------
+
+    def run_demo_script(self, *, move: bool = False, delay_ms: int = 200) -> None:
+        self._auto_confirm = True
+        steps = ["scan", "file", "analyze"] + (["move"] if move else [])
+        cursor = {"index": 0}
+
+        def tick() -> None:
+            if self._busy:
+                QTimer.singleShot(delay_ms, tick)
+                return
+            if cursor["index"] >= len(steps):
+                return
+            step = steps[cursor["index"]]
+            cursor["index"] += 1
+            if step == "scan":
+                self._scan_disk()
+            elif step == "file":
+                self._on_file_dropped(self._demo_path())
+            elif step == "analyze":
+                self._analyze()
+            elif step == "move":
+                self._start_move()
+            QTimer.singleShot(delay_ms, tick)
+
+        QTimer.singleShot(delay_ms, tick)
 
     def _show_help(self) -> None:
         QMessageBox.information(
             self,
-            "EndingDisk 怎么用",
-            "1. 选盘符（只支持 NTFS）\n"
-            "2. 拖入一个大文件\n"
-            "3. 看四个档位：保守 → 均衡 → 紧凑 → 清场\n"
-            "   自动档先试不动别人的方案；清场代价 ≤2 GiB 时优先精确贴尾\n"
-            "4. 分析只读；点「开始归位」才会搬簇\n\n"
-            "只走 FSCTL_MOVE_FILE：文件系统自己搬簇，不裸写磁盘。\n"
-            "搬之前请备份；系统卷需要手输盘符确认。",
+            f"{APP_NAME} {__version__}",
+            "把一个大文件搬到卷尾，并尽量压成一段连续空间。\n\n"
+            "· 界面进程不需要管理员；读取卷位图与搬簇由独立的执行层完成，"
+            "第一次操作时会请求一次授权。\n"
+            "· 只走 NTFS 的 FSCTL_MOVE_FILE：让文件系统自己搬簇并更新元数据，"
+            "不裸写磁盘。\n"
+            "· 分析阶段全程只读；清场档会搬动挡路文件，执行前会二次确认。\n"
+            "· 稀疏文件、非 NTFS 卷直接拒绝。",
         )
-
-    def _confirm(self, title: str, text: str) -> bool:
-        box = QMessageBox(self)
-        box.setWindowTitle(title)
-        box.setText(text)
-        box.setIcon(QMessageBox.Icon.Question)
-        yes = box.addButton("继续", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        return box.clickedButton() == yes
-
-    def _diagnostics_header(self) -> str:
-        volume = self.volume_list.current if hasattr(self, "volume_list") else None
-        return (
-            f"{APP_NAME} {__version__} · 管理员={is_admin()} · 演示={self._demo} · "
-            f"卷={getattr(volume, 'mount_point', '-')} · 文件={self._file.path if self._file else '-'}"
-        )
-
-    # ------------------------------------------------------------------
-    # 收尾
-    # ------------------------------------------------------------------
-
-    def _cancel_workers(self) -> None:
-        for worker in (self._analyze_worker, self._run_worker):
-            if worker is not None and worker.isRunning():
-                worker.cancel()
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        self._cancel_workers()
-        for worker in (self._analyze_worker, self._run_worker):
-            if worker is not None and worker.isRunning():
-                # 位图读/单段搬簇都可能超过 1.5 秒；QThread 在运行中被销毁会直接崩。
-                if not worker.wait(5000):
-                    worker.terminate()
-                    worker.wait(1000)
-        volume = self.volume_list.current
-        self._settings.update(
-            {
-                "volume": volume.letter if volume else "",
-                "tier": self._requested_tier.value,
-                "auto": self._requested_tier is Tier.AUTO,
-                "max_segments": int(self.tier_panel.segments.value()),
-                "geometry": [self.width(), self.height()],
-            }
-        )
         try:
+            geometry = [self.width(), self.height()]
+            self._settings["geometry"] = geometry
             save_settings(self._settings)
-        except Exception:
+        except Exception:  # pragma: no cover
             pass
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            # 位图读取可能几十秒；直接销毁 QThread 会崩。
+            if not worker.wait(4000):
+                worker.terminate()
+                worker.wait(1000)
+        session = self._session
+        if session is not None:
+            try:
+                session.close()
+            except Exception:  # pragma: no cover
+                pass
         super().closeEvent(event)
+
+
+# ----------------------------------------------------------------------
+# 区间运算：搬运过程中把"文件在哪"从源区搬到目标区
+# ----------------------------------------------------------------------
+
+
+def _subtract(extents: tuple[Extent, ...], start: int, length: int) -> tuple[Extent, ...]:
+    """从区间集合里挖掉 ``[start, start+length)``。"""
+    out: list[Extent] = []
+    end = start + length
+    for extent in extents:
+        if extent.end <= start or extent.start >= end:
+            out.append(extent)
+            continue
+        if extent.start < start:
+            out.append(Extent(extent.start, start - extent.start))
+        if extent.end > end:
+            out.append(Extent(end, extent.end - end))
+    return tuple(sorted(out, key=lambda e: e.start))
+
+
+def _replace(extents: tuple[Extent, ...], src: int, length: int, dst: int) -> tuple[Extent, ...]:
+    """把源区间从集合里去掉，并把目标区间加进去（合并相邻段）。"""
+    remaining = _subtract(extents, src, length)
+    items = sorted([*remaining, Extent(dst, length)], key=lambda e: e.start)
+    merged: list[Extent] = []
+    for extent in items:
+        if merged and extent.start <= merged[-1].end:
+            last = merged[-1]
+            merged[-1] = Extent(last.start, max(last.end, extent.end) - last.start)
+        else:
+            merged.append(extent)
+    return tuple(merged)

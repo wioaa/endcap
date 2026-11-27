@@ -3,7 +3,8 @@
 
 产物：
 
-    dist/EndingDisk/EndingDisk.exe        图形界面
+    dist/EndingDisk/EndingDisk.exe        图形界面（普通权限）
+    dist/EndingDisk/EndingDisk-helper.exe 执行层（提权后无界面）
     dist/EndingDisk/EndingDisk-cli.exe    命令行
     dist/EndingDisk-<ver>-win64.zip       解包即用
     dist/SHA256SUMS.txt
@@ -117,15 +118,21 @@ def build() -> Path:
         "--version-file", str(VERSION_FILE), str(ROOT / "packaging" / "gui_entry.py"),
     ])
     run(common + [
+        # 执行层不能带控制台：提权启动时弹一个黑框会盖住界面。
+        "--windowed", "--name", f"{APP_NAME}-helper", "--icon", str(ICON),
+        "--version-file", str(VERSION_FILE), str(ROOT / "packaging" / "helper_entry.py"),
+    ])
+    run(common + [
         "--console", "--name", f"{APP_NAME}-cli", "--icon", str(ICON),
         "--version-file", str(VERSION_FILE), str(ROOT / "packaging" / "cli_entry.py"),
     ])
 
     gui_dir = DIST / APP_NAME
-    cli_src = DIST / f"{APP_NAME}-cli" / f"{APP_NAME}-cli.exe"
-    if cli_src.exists():
-        shutil.copy2(cli_src, gui_dir / cli_src.name)
-        shutil.rmtree(DIST / f"{APP_NAME}-cli", ignore_errors=True)
+    for name in (f"{APP_NAME}-cli", f"{APP_NAME}-helper"):
+        src = DIST / name / f"{name}.exe"
+        if src.exists():
+            shutil.copy2(src, gui_dir / src.name)
+            shutil.rmtree(DIST / name, ignore_errors=True)
 
     verify(gui_dir)
 
@@ -139,7 +146,12 @@ def build() -> Path:
 
     sums = DIST / "SHA256SUMS.txt"
     lines = []
-    for path in (gui_dir / f"{APP_NAME}.exe", gui_dir / f"{APP_NAME}-cli.exe", zip_path):
+    for path in (
+        gui_dir / f"{APP_NAME}.exe",
+        gui_dir / f"{APP_NAME}-helper.exe",
+        gui_dir / f"{APP_NAME}-cli.exe",
+        zip_path,
+    ):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         lines.append(f"{digest}  {path.relative_to(DIST).as_posix()}")
     sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -151,6 +163,13 @@ def verify(gui_dir: Path) -> None:
     cli = gui_dir / f"{APP_NAME}-cli.exe"
     if not cli.exists():
         raise SystemExit("产物里没有 CLI exe")
+    helper = gui_dir / f"{APP_NAME}-helper.exe"
+    if not helper.exists():
+        raise SystemExit("产物里没有执行层 exe")
+    probe = subprocess.run([str(helper), "--version"], capture_output=True, text=True, timeout=120)
+    if probe.returncode != 0 or "helper" not in (probe.stdout or ""):
+        raise SystemExit(f"执行层 exe 自检失败：{probe.returncode} {(probe.stdout or '')[-300:]}")
+    print("✓ helper --version")
     for args, expect in ((["--version"], __version__), (["selftest"], "[PASS]")):
         proc = subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=180)
         blob = (proc.stdout or "") + (proc.stderr or "")

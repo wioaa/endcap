@@ -11,37 +11,58 @@ NTFS 的 ``$Bitmap`` 语义：1 = 已分配，0 = 空闲。``FSCTL_GET_VOLUME_BI
 
 from __future__ import annotations
 
+import re
+
 from ..contract.models import Extent
 from .win32 import VolumeBitmap
 
 __all__ = ["free_runs", "occupancy_buckets", "count_free"]
 
+#: 跳过整字节相同区间的搜索引擎。用 ``re`` 而不是 Python 循环，是为了让
+#: 大卷位图（200 MiB 以上）能在一秒内扫完。
+_NON_ZERO = re.compile(rb"[^\x00]")
+_NON_FULL = re.compile(rb"[^\xff]")
+
 
 def free_runs(bitmap: VolumeBitmap) -> list[Extent]:
+    """位图 → 空闲区间。整字节区间用**正则跳过**，只有混合字节逐位看。
+
+    为什么不能逐字节 ``for byte in data``：4 KiB 簇的 7 TiB 卷位图是 213 MiB，
+    Python 逐字节迭代光循环开销就要一分钟以上，而这正是本工具的目标盘型。
+    ``re`` 的搜索在 C 里跑，扫完整张表是几百毫秒级。
+    """
     data = bitmap.bits
     total = bitmap.total_clusters
     offset = bitmap.offset
+    size = len(data)
+    end_lba = offset + total
     out: list[Extent] = []
     run_start: int | None = None
 
-    for byte_index, byte in enumerate(data):
-        base = offset + byte_index * 8
-        if base >= offset + total:
+    index = 0
+    while index < size:
+        base = offset + index * 8
+        if base >= end_lba:
             break
+        byte = data[index]
         if byte == 0x00:
             if run_start is None:
                 run_start = base
+            found = _NON_ZERO.search(data, index)
+            index = size if found is None else found.start()
             continue
         if byte == 0xFF:
             if run_start is not None:
                 out.append(Extent(run_start, base - run_start))
                 run_start = None
+            found = _NON_FULL.search(data, index)
+            index = size if found is None else found.start()
             continue
 
         # 混合字节：逐位。位序是低地址在低位。
         for bit in range(8):
             lba = base + bit
-            if lba >= offset + total:
+            if lba >= end_lba:
                 break
             free = not (byte & (1 << bit))
             if free and run_start is None:
@@ -49,9 +70,10 @@ def free_runs(bitmap: VolumeBitmap) -> list[Extent]:
             elif not free and run_start is not None:
                 out.append(Extent(run_start, lba - run_start))
                 run_start = None
+        index += 1
 
     if run_start is not None:
-        end = min(offset + total, offset + len(data) * 8)
+        end = min(end_lba, offset + size * 8)
         if end > run_start:
             out.append(Extent(run_start, end - run_start))
 

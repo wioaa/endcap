@@ -48,6 +48,14 @@ class Palette:
     used: str
     free: str
     grid: str
+    # -- 簇地图专用。碎片整理软件的核心是一张能"看出形状"的方块图，颜色
+    #    必须一次定义清楚，否则图例和方块迟早对不上。
+    map_free: str = "#0D1218"
+    map_used: str = "#26334A"
+    map_file: str = "#4C8DFF"
+    map_plan: str = "#35C08A"
+    map_blocker: str = "#E8A33C"
+    map_freed: str = "#1E3B36"
 
 
 DARK = Palette(
@@ -69,6 +77,12 @@ DARK = Palette(
     used="#2C3A50",
     free="#0D1217",
     grid="#1C2530",
+    map_free="#070A0E",
+    map_used="#2B333D",
+    map_file="#4C8DFF",
+    map_plan="#35C08A",
+    map_blocker="#E8A33C",
+    map_freed="#1B3A33",
 )
 
 LIGHT = Palette(
@@ -90,6 +104,12 @@ LIGHT = Palette(
     used="#B9C7DA",
     free="#EEF2F7",
     grid="#E2E8F1",
+    map_free="#E6EDF6",
+    map_used="#C4CDD9",
+    map_file="#2F6FE4",
+    map_plan="#1E9E6A",
+    map_blocker="#B87800",
+    map_freed="#CFEADF",
 )
 
 
@@ -233,6 +253,22 @@ QPushButton#Danger {{
 }}
 QPushButton#Danger:hover {{ background: {p.danger}; color: #12070A; }}
 QPushButton#Danger:disabled {{ border-color: {p.border}; color: {p.text_faint}; background: transparent; }}
+
+QPushButton#Seg {{
+    background: transparent;
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 2px 10px;
+    color: {p.text_dim};
+    font-size: 8.4pt;
+}}
+QPushButton#Seg:hover {{ color: {p.text}; border-color: {p.border_strong}; }}
+QPushButton#Seg:checked {{
+    background: {p.accent_soft};
+    border-color: {p.accent};
+    color: {p.text};
+    font-weight: 600;
+}}
 
 QPushButton#Ghost {{
     background: transparent;

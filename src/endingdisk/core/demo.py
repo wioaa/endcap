@@ -225,11 +225,15 @@ class DemoExecutor:
         *,
         delay_s: float = 0.05,
         on_progress=None,
+        on_op=None,
+        on_op_done=None,
         should_cancel=None,
     ) -> None:
         self._scene = scene
         self._delay = delay_s
         self._on_progress = on_progress
+        self._on_op = on_op
+        self._on_op_done = on_op_done
         self._should_cancel = should_cancel or (lambda: False)
 
     def run(self, plan: Plan) -> ExecutionReport:
@@ -240,7 +244,9 @@ class DemoExecutor:
         runs = list(plan.file.runs)
         failed: list[str] = []
 
-        for op in plan.ops:
+        for index, op in enumerate(plan.ops, start=1):
+            if self._on_op is not None:
+                self._on_op(op, index, len(plan.ops))
             if self._should_cancel():
                 return ExecutionReport(
                     state=JobState.CANCELLED,
@@ -267,6 +273,8 @@ class DemoExecutor:
             if op.role == "target":
                 runs = _apply_target_move(runs, op)
             done += 1
+            if self._on_op_done is not None:
+                self._on_op_done(op, done, len(plan.ops))
             if self._on_progress is not None:
                 moved = sum(o.count for o in plan.ops[:done])
                 self._on_progress(

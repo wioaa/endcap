@@ -1,0 +1,209 @@
+"""执行层会话：在不碰真实磁盘的前提下走完 scan → map → analyze → tier → apply。
+
+手法是把三个外部依赖换掉：
+
+* ``bitmap_reader`` —— 用合成的卷位图，代替 ``FSCTL_GET_VOLUME_BITMAP``；
+* ``probe``         —— 用固定的文件布局，代替读真实 runlist；
+* ``executor_factory`` —— 用内存执行器，代替 ``FSCTL_MOVE_FILE``。
+
+换掉的只是"怎么读写磁盘"，规划、选档、事件流、错误处理全是生产代码。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from endingdisk.contract.models import (
+    Extent,
+    FileInfo,
+    FileRun,
+    Plan,
+    Tier,
+    VolumeInfo,
+)
+from endingdisk.contract.wire import unpack_analysis, unpack_volume
+from endingdisk.core.executor import ExecutionReport, JobState
+from endingdisk.core.win32 import VolumeBitmap
+from endingdisk.daemon.session import MAP_BUCKETS, JobSession, RequestError
+
+CLUSTER = 4096
+TOTAL = 20_000
+
+
+def make_bitmap(total: int, used: list[Extent]) -> VolumeBitmap:
+    bits = bytearray((total + 7) // 8)
+    for extent in used:
+        for lcn in range(extent.start, min(extent.end, total)):
+            bits[lcn >> 3] |= 1 << (lcn & 7)
+    used_count = sum(1 for b in bits for i in range(8) if b & (1 << i))
+    return VolumeBitmap(0, bytes(bits), total, total - used_count)
+
+
+def make_volume() -> VolumeInfo:
+    return VolumeInfo("D:\\", "\\\\.\\D:", "TEST", "NTFS", CLUSTER, TOTAL, 0)
+
+
+def make_file(runs: tuple[FileRun, ...], size_clusters: int) -> FileInfo:
+    return FileInfo.build(
+        path="D:\\data\\big.bin",
+        mount_point="D:\\",
+        device_path="\\\\.\\D:",
+        size_bytes=size_clusters * CLUSTER,
+        cluster_size=CLUSTER,
+        runs=runs,
+        volume_clusters=TOTAL,
+    )
+
+
+class FakeExecutor:
+    def __init__(self, emit) -> None:
+        self._emit = emit
+        self.seen: list[Plan] = []
+
+    def run(self, plan: Plan) -> ExecutionReport:
+        self.seen.append(plan)
+        total = sum(op.count for op in plan.ops)
+        for index, op in enumerate(plan.ops, start=1):
+            self._emit({"event": "op_start", "index": index, "total": len(plan.ops),
+                        "role": op.role, "path": op.path, "count": op.count,
+                        "src_lcn": op.src_lcn, "dst_lcn": op.dst_lcn})
+            self._emit({"event": "progress", "stage": "moving", "done_clusters": op.count,
+                        "total_clusters": total, "rate_mib_s": 400.0, "eta_s": 0.0})
+            self._emit({"event": "op_done", "index": index, "total": len(plan.ops),
+                        "role": op.role, "path": op.path, "count": op.count,
+                        "src_lcn": op.src_lcn, "dst_lcn": op.dst_lcn})
+        return ExecutionReport(
+            state=JobState.DONE,
+            ops_done=len(plan.ops),
+            ops_total=len(plan.ops),
+            message="完成",
+            final_runs=plan.after_runs and tuple(
+                FileRun(i, e.start, e.length) for i, e in enumerate(plan.after_runs)
+            ) or (),
+            duration_s=0.5,
+        )
+
+
+def build_session(*, free_tail: int = 2000, runs=None) -> tuple[JobSession, list[dict]]:
+    runs = runs or ((0, 100, 60), (60, 5000, 40))
+    used = [Extent(r[1], r[2]) for r in runs]
+    used.append(Extent(0, 20))
+    if free_tail < 2000:
+        # 在卷尾放一个挡路的小文件
+        used.append(Extent(TOTAL - free_tail - 50, 50))
+    bitmap = make_bitmap(TOTAL, used)
+    file = make_file(tuple(FileRun(*r) for r in runs), sum(r[2] for r in runs))
+    volume = make_volume()
+    events: list[dict] = []
+    holder: dict[str, object] = {}
+
+    def factory(emit):
+        executor = FakeExecutor(emit)
+        holder["executor"] = executor
+        return executor
+
+    session = JobSession(
+        bitmap_reader=lambda device, total: bitmap,
+        probe=lambda path: (file, volume),
+        executor_factory=factory,
+    )
+    session._events = events  # type: ignore[attr-defined]
+    session._holder = holder  # type: ignore[attr-defined]
+    return session, events
+
+
+def test_scan_reports_volume_and_occupancy():
+    session, events = build_session()
+    data = session.call("scan", {"mount": "D:\\"}, events.append)
+    volume = unpack_volume(data["volume"])
+    assert volume.total_clusters == TOTAL
+    assert volume.free_clusters == TOTAL - 120
+    assert len(data["occupancy"]) == MAP_BUCKETS
+    assert data["extent_count"] >= 2
+    assert any(e.get("event") == "stage" for e in events)
+
+
+def test_map_slice_is_normalized_to_the_window():
+    session, events = build_session()
+    session.call("scan", {"mount": "D:\\"}, events.append)
+    data = session.call("map", {"start": 4900, "length": 200, "buckets": 40}, events.append)
+    assert data["start"] == 4900 and data["length"] == 200
+    assert len(data["occupancy"]) == 40
+    # 窗口 4900..5100 里只有文件的第二段 5000..5040 被占
+    assert data["used_clusters"] == 40
+    assert data["free_clusters"] == 200 - 40
+
+
+def test_map_before_scan_is_an_error():
+    session, events = build_session()
+    with pytest.raises(RequestError) as info:
+        session.call("map", {"start": 0, "length": 10, "buckets": 8}, events.append)
+    assert info.value.code == "no_volume"
+
+
+def test_analyze_plans_all_tiers():
+    session, events = build_session()
+    session.call("scan", {"mount": "D:\\"}, events.append)
+    data = session.call("analyze", {"path": "D:\\data\\big.bin", "tier": "auto"}, events.append)
+    view = unpack_analysis(data["analysis"])
+    assert set(view.attempts) == {Tier.SAFE, Tier.BALANCED, Tier.COMPACT, Tier.CLEAR}
+    # 卷尾有 2000 簇连续空闲，100 簇的文件在保守档就能贴尾
+    assert view.attempts[Tier.SAFE].feasible
+    assert view.chosen_tier is Tier.SAFE
+    assert view.plan is not None and view.plan.segments_after == 1
+    assert view.plan.distance_after == 0
+
+
+def test_tier_switch_replans_without_client_state():
+    session, events = build_session()
+    session.call("scan", {"mount": "D:\\"}, events.append)
+    session.call("analyze", {"path": "D:\\data\\big.bin", "tier": "auto"}, events.append)
+    data = session.call("tier", {"tier": "compact"}, events.append)
+    view = unpack_analysis(data["analysis"])
+    assert view.requested_tier is Tier.COMPACT
+    assert view.plan is not None and view.plan.segments_after >= 1
+
+
+def test_tier_before_analyze_is_rejected():
+    session, events = build_session()
+    with pytest.raises(RequestError) as info:
+        session.call("tier", {"tier": "compact"}, events.append)
+    assert info.value.code == "no_analysis"
+
+
+def test_apply_emits_op_events_and_reports_done():
+    session, events = build_session()
+    session.call("scan", {"mount": "D:\\"}, events.append)
+    session.call("analyze", {"path": "D:\\data\\big.bin", "tier": "auto"}, events.append)
+    events.clear()
+    data = session.call("apply", {}, events.append)
+    report = data["report"]
+    assert report["state"] == "done"
+    assert report["ops_done"] == report["ops_total"] >= 1
+    kinds = [e["event"] for e in events]
+    assert kinds.count("op_start") == report["ops_total"]
+    assert kinds.count("op_done") == report["ops_total"]
+    assert "progress" in kinds
+
+
+def test_apply_without_plan_is_rejected():
+    session, events = build_session()
+    with pytest.raises(RequestError) as info:
+        session.call("apply", {}, events.append)
+    assert info.value.code == "no_plan"
+
+
+def test_unknown_op_is_rejected():
+    session, events = build_session()
+    with pytest.raises(RequestError) as info:
+        session.call("rm_rf", {}, events.append)
+    assert info.value.code == "unknown_op"
+
+
+def test_probe_error_becomes_request_error():
+    def boom(path: str):
+        raise OSError("读不到")
+
+    session = JobSession(bitmap_reader=lambda *a: None, probe=boom)
+    with pytest.raises(RequestError):
+        session.call("probe", {"path": "D:\\x"}, lambda event: None)
