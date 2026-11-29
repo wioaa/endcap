@@ -62,7 +62,7 @@ GiB 是不是一整段。目标不同，所以它不做全盘整理（能不能�
 
 ### 直接下载
 
-到 [Releases](../../releases) 取 `Endcap-<版本>-win64.zip`，解包即用，双击
+到 [Releases](../../releases/latest) 取 `Endcap-<版本>-win64.zip`，解包即用，双击
 `Endcap.exe`。包里只有一个 exe，不用安装，也没有服务。
 
 ### 从源码跑
