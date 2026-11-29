@@ -6,11 +6,31 @@
 * 临时文件当信箱能做，但清理、并发、权限都是额外风险；
 * 命名管道是 Windows 上现成的、有 ACL 的单机 IPC。
 
-**DACL 必须自己写**（踩过的坑）：提权进程用默认 DACL 建出来的管道，ACL 里
-只有 ``SYSTEM`` 和 ``Built-in Administrators`` —— 提权令牌的 owner 是
+**DACL 必须自己写**（踩过的坑之一）：提权进程用默认 DACL 建出来的管道，ACL
+里只有 ``SYSTEM`` 和 ``Built-in Administrators`` —— 提权令牌的 owner 是
 Administrators 组，当前用户自己的 SID 根本不在里面。结果就是界面（标准
 令牌）``CreateFileW`` 直接失败，报 ``WinError 5``，而管道明明存在、
 ``GetLastError`` 也不是「找不到」。所以这里显式把用户 SID 加进 DACL。
+
+**光有 DACL 还不够，必须写强制完整性标签**（踩过的坑之二，也是更隐蔽的那个）：
+管道对象同样受 MIC（Mandatory Integrity Control）管辖，对象标签在创建时从
+创建者令牌继承。提权进程的标签是 High，界面是 Medium —— Medium 对 High
+对象**写**属于 write-up，内核在 DACL 之前就按标签拒了，**即使 DACL 把完整
+读写明确给了这个用户**，返回的仍然是 ``WinError 5``。症状和上一条一模一样，
+所以只改 DACL 会得到"我明明授权了它还是拒绝"的假象。
+
+实测对照（同一台机器、同一个 SID、同一个 DACL，只差标签）：
+
+============================  ==========================
+对象标签                       低完整性客户端连接
+============================  ==========================
+（未指定，随创建者 = Medium）  ``WinError 5``
+``S:(ML;;NW;;;LW)``            成功
+============================  ==========================
+
+所以 DACL 后面固定跟一个 ``NW``（no-write-up）+ ``ME``（Medium）的标签：
+Medium 及以上的调用方都能写，比创建者的 High 低一级正是我们要的"降到普通
+用户能碰的高度"，同时不会低于任何真实调用方。
 
 安全模型（写清楚，因为它决定了这个工具的边界）：
 
@@ -45,6 +65,7 @@ __all__ = [
     "current_user_sid",
     "iter_messages",
     "security_attributes",
+    "security_sddl",
     "send_message",
 ]
 
@@ -79,6 +100,14 @@ _SDDL_REVISION_1 = 1
 #: 不写成 SDDL 的 ``GRGW``，是因为那两个是 generic 位，要等内核做一次
 #: generic mapping 才落到具体权限上；写具体值最不容易出意外。
 _PIPE_RW = 0x12019F
+
+#: 强制完整性标签：``ML`` = 对象标签，``NW`` = no-write-up，``ME`` = Medium。
+#:
+#: 少了它，提权进程建出的管道是 High 标签，Medium 的界面连过去会在**检查
+#: DACL 之前**就被 MIC 拒掉（也是 ``WinError 5``）—— 只看 DACL 永远查不出来。
+#: 标到 Medium 而不是 Low：调用方就是普通用户进程，Medium 恰好够；如果用户
+#: 把界面也用管理员跑起来，High 写 Medium 是 write-down，照样放行。
+_LABEL_SDDL = "S:(ML;;NW;;;ME)"
 
 
 class ConnectionClosed(Exception):
@@ -331,29 +360,51 @@ def current_user_sid() -> str:
         kernel32.CloseHandle(token)
 
 
-#: DACL 缓存。一个进程只属于一个用户，`(sids)` 也就那么一两种组合；
+#: DACL 缓存。一个进程只属于一个用户，``(sids, 要不要标签)`` 也就那么两三种组合；
 #: 缓存住 SECURITY_ATTRIBUTES 和它的描述符，避免每次建管道都解析一遍 SDDL，
 #: 也避免描述符被提前释放（内核只在使用它的那一刻读）。
-_SA_CACHE: dict[tuple[str, ...], _SecurityAttributes | None] = {}
+_SA_CACHE: dict[tuple[tuple[str, ...], bool], _SecurityAttributes | None] = {}
 
 
-def security_attributes(sids: tuple[str, ...] = ()) -> _SecurityAttributes | None:
-    """构造允许 ``sids`` 读写的管道安全属性。失败返回 ``None``（退回默认 DACL）。
+def security_sddl(sids: tuple[str, ...] = (), *, label: bool = True) -> str:
+    """管道用的 SDDL 字符串。``sids`` 为空时返回空串（调用方退回默认 DACL）。
 
-    为什么必须显式给：提权进程用默认 DACL 建出的管道只含 SYSTEM 和
-    Built-in Administrators，当前用户的 SID 不在里面 —— 界面（标准令牌）
-    连过去就是 ``WinError 5``。这不是配置问题，是 UAC 的必然结果。
+    拆成纯函数是为了能直接断言 —— 这个字符串里的两段（用户 ACE、完整性
+    标签）各自对应一次线上事故，都得能被测试盯住，而不是"建管道没报错"。
+
+    ``label=False`` 时只给 DACL。唯一需要它的场合是进程完整性等级低于 Medium
+    （见 :meth:`PipeServer.listen`）：那时设标签等于抬高，内核不让。
     """
     key = tuple(dict.fromkeys(s for s in sids if s))
+    if not key:
+        return ""
+    entries = "".join(f"(A;;0x{_PIPE_RW:X};;;{sid})" for sid in key)
+    # 系统和管理员保留原有权限：万一有服务或工具需要查看管道，不至于被卡住。
+    acl = f"D:(A;;GA;;;SY)(A;;GA;;;BA){entries}"
+    return (acl + _LABEL_SDDL) if label else acl
+
+
+def security_attributes(
+    sids: tuple[str, ...] = (), *, label: bool = True
+) -> _SecurityAttributes | None:
+    """构造允许 ``sids`` 读写的管道安全属性。失败返回 ``None``（退回默认 DACL）。
+
+    两段缺一不可：
+
+    * **DACL 里要有调用方的用户 SID** —— 提权进程用默认 DACL 建出的管道只含
+      SYSTEM 和 Built-in Administrators，界面（标准令牌）连过去就是
+      ``WinError 5``。这不是配置问题，是 UAC 的必然结果。
+    * **完整性标签要降到 Medium** —— 否则 High 对象拒绝 Medium 的 write-up，
+      同样是 ``WinError 5``，而且 DACL 写得再对也没用（见模块注释的实测对照）。
+    """
+    key = (tuple(dict.fromkeys(s for s in sids if s)), label)
     if key in _SA_CACHE:
         return _SA_CACHE[key]
-    if not key or not hasattr(ctypes, "WinDLL"):  # pragma: no cover - 非 Windows
+    sddl = security_sddl(key[0], label=label)
+    if not sddl or not hasattr(ctypes, "WinDLL"):  # pragma: no cover - 非 Windows
         _SA_CACHE[key] = None
         return None
 
-    entries = "".join(f"(A;;0x{_PIPE_RW:X};;;{sid})" for sid in key)
-    # 系统和管理员保留原有权限：万一有服务或工具需要查看管道，不至于被卡住。
-    sddl = f"D:(A;;GA;;;SY)(A;;GA;;;BA){entries}"
     advapi = _advapi32()
     descriptor = wintypes.LPVOID()
     if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -445,14 +496,17 @@ class PipeServer:
         self._lib = lib or _kernel32()
         self._handle: int | None = None
         self._broken = False
-        # 显式 DACL：不加这个，提权进程建出的管道标准用户连不上（WinError 5）。
+        self._allow_sids = allow_sids
+        # 显式 DACL + 完整性标签：少了任何一个，提权进程建出的管道标准用户都连不
+        # 上（WinError 5），见模块注释里的两个坑。
         self._sa = security_attributes(allow_sids)
+        #: 设标签失败时的错误码（0 = 成功或本来就没设）。调用方可以据此记日志。
+        self.label_error = 0
+        #: 管道对象上最终有没有贴标签。没有也能工作，只是要求创建者本身不比调用方高。
+        self.labelled = self._sa is not None
 
-    def listen(self) -> PipeTransport:
-        """创建管道并阻塞等待客户端。返回已连接的传输对象。"""
-        attributes = (
-            ctypes.cast(ctypes.pointer(self._sa), wintypes.LPVOID) if self._sa else None
-        )
+    def _create(self, attributes: _SecurityAttributes | None) -> int | None:
+        sa = ctypes.cast(ctypes.pointer(attributes), wintypes.LPVOID) if attributes else None
         handle = self._lib.CreateNamedPipeW(
             self.name,
             PIPE_ACCESS_DUPLEX,
@@ -461,12 +515,47 @@ class PipeServer:
             CHUNK * 4,
             CHUNK * 4,
             0,
-            attributes,
+            sa,
         )
-        if handle == INVALID_HANDLE_VALUE or handle is None:
-            err = ctypes.get_last_error()
+        if handle is None or handle == INVALID_HANDLE_VALUE:
+            return None
+        return int(handle)
+
+    def _open(self) -> int:
+        """建出管道句柄（不连接）。带标签失败时退回只带 DACL 的那份。
+
+        退回的理由：**标签只能降、不能升**。
+
+        * 提权进程（High）设 ``ME`` 是降级 → 放行，正是我们要的；
+        * Medium 进程设 ``ME`` 是持平 → 放行；
+        * Low 进程设 ``ME`` 就是抬高 → 内核要 ``SeRelabelPrivilege``，报
+          ``WinError 1314``（实测：从低完整性 shell 跑 ``--helper`` 就是这个
+          错误码；冻结产物被某些启动器拉起时也会落到 Low）。
+
+        第三种情况不设标签反而正确：对象标签随创建者 = Low，Medium 调用方写下来
+        是 write-down，不会被拦。所以这里退回，而不是把整个执行层打死。
+        """
+        handle = self._create(self._sa)
+        if handle is not None:
+            return handle
+        err = ctypes.get_last_error()
+        if self._sa is None:
             raise OSError(err, f"创建命名管道失败：{self.name}")
-        self._handle = int(handle)
+        fallback = security_attributes(self._allow_sids, label=False)
+        handle = self._create(fallback)
+        if handle is None:
+            raise OSError(
+                ctypes.get_last_error(),
+                f"创建命名管道失败：{self.name}（带标签那次是 WinError {err}）",
+            )
+        # 退回成功：记下原因，但没有标签也够用（对象标签随创建者）。
+        self.label_error = err
+        self.labelled = False
+        return handle
+
+    def listen(self) -> PipeTransport:
+        """创建管道并阻塞等待客户端。返回已连接的传输对象。"""
+        self._handle = self._open()
         ok = self._lib.ConnectNamedPipe(wintypes.HANDLE(self._handle), None)
         if not ok:
             err = ctypes.get_last_error()
@@ -526,11 +615,12 @@ class PipeClient:
             elif last_error in (2, 3):
                 time.sleep(step_ms / 1000.0)
             elif last_error == ERROR_ACCESS_DENIED:
-                # 管道在，但 ACL 不放行。通常意味着 helper 用的不是同一个账户
-                # （比如 UAC 里输入了另一个管理员账号），说清楚比抛 errno 有用。
+                # 管道在，但访问被拒。两个成因都会报 5：ACL 里没有这个账户，
+                # 或者对象完整性标签高于本进程（提权进程建管道时的老毛病）。
+                # 两者都无法在这里补救，说清楚比抛 errno 有用。
                 raise OSError(
                     last_error,
-                    "执行层拒绝了这个账户的连接（管道权限不允许）",
+                    "执行层拒绝了这次连接（管道的账户权限或完整性等级不允许）",
                 )
             else:
                 raise OSError(last_error, f"连接执行层管道失败（WinError {last_error}）")

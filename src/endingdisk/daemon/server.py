@@ -30,6 +30,7 @@ from .ipc import (
     PipeServer,
     PipeTransport,
     current_user_sid,
+    security_sddl,
     send_message,
 )
 from .session import JobSession, RequestError
@@ -65,11 +66,12 @@ class HelperServer:
         client_sid: str = "",
         log=None,
     ) -> None:
-        # 两条管道都要显式 DACL。提权进程的默认 DACL 里没有当前用户 SID，
-        # 界面（标准令牌）连上来会直接 WinError 5 —— 这是 UAC 的必然结果，
-        # 不是配置问题。两个 SID 都加：自己的（常规提权，SID 相同）和界面
-        # 传来的（UAC 里输入了另一个管理员账号，SID 不同）。
+        # 两条管道都要显式 DACL **和**完整性标签（见 ipc 模块注释）：
+        # 提权进程默认建出的管道既没有当前用户 SID，标签又是 High，
+        # 界面（标准令牌、Medium）连上来会在两个层面分别被拒，报的都是
+        # WinError 5 —— 所以两样都得给。
         allow = tuple(s for s in (current_user_sid(), client_sid) if s)
+        self._log = log or (lambda text: None)
         self._req_pipe = PipeServer(pipe_name, allow_sids=allow)
         self._evt_pipe = PipeServer(events_name(pipe_name), allow_sids=allow)
         self._token = token
@@ -77,10 +79,9 @@ class HelperServer:
         self._session = session or JobSession()
         self._idle_exit_s = idle_exit_s
         self._connect_exit_s = connect_exit_s
-        self._log = log or (lambda text: None)
-        self._log(
-            "管道 ACL 允许：" + ("、".join(allow) if allow else "（默认 DACL，可能连不上）")
-        )
+        # 把真正交给内核的那串 SDDL 记下来：以后再有「权限不允许」，日志里
+        # 一眼就能看出是缺用户 ACE 还是缺完整性标签，不用再猜。
+        self._log("管道安全描述符：" + (security_sddl(allow) or "（默认 DACL，界面多半连不上）"))
         self._send_lock = threading.Lock()
         self._req: PipeTransport | None = None
         self._evt: PipeTransport | None = None
@@ -88,6 +89,7 @@ class HelperServer:
         self._job_thread: threading.Thread | None = None
         self._last_activity = time.monotonic()
         self._ever_connected = False
+        self._label_logged = False
         self._quit = False
 
     # -- 主循环 -----------------------------------------------------------
@@ -122,6 +124,7 @@ class HelperServer:
         # 请求管道一接通就建事件管道：客户端此刻正在重试创建它，建好即连上。
         self._evt = self._evt_pipe.listen()
         self._last_activity = time.monotonic()
+        self._log_labels_once()
 
         if self._parent_pid:
             pid = self._req.client_pid()
@@ -166,6 +169,21 @@ class HelperServer:
             message = self._reader.read()
             self._last_activity = time.monotonic()
             self._dispatch(message)
+
+    def _log_labels_once(self) -> None:
+        """标签有没有贴上去，只记一次（每轮重连都刷会淹没日志）。"""
+        if self._label_logged:
+            return
+        self._label_logged = True
+        for role, pipe in (("请求", self._req_pipe), ("事件", self._evt_pipe)):
+            if not pipe.label_error:
+                continue
+            # 标签设不上只有一种原因：本进程完整性等级低于 Medium（设标签等于抬高，
+            # 内核要 SeRelabelPrivilege）。这时对象标签随创建者也是 Low，不需要标签。
+            self._log(
+                f"{role}管道没能设置完整性标签（WinError {pipe.label_error}）："
+                "执行层跑在低完整性下，退回只带 DACL 的安全属性"
+            )
 
     def _drop_client(self) -> None:
         for pipe, transport in ((self._req_pipe, self._req), (self._evt_pipe, self._evt)):

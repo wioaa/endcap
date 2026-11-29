@@ -185,12 +185,174 @@ def test_pipe_dacl_actually_grants_the_calling_user():
     在里面，界面（标准令牌）连过去就被拒。这里把描述符转回 SDDL 读一遍，
     确认用户 SID 真的进去了，而不是"调用没报错"。
     """
+    from endingdisk.daemon.ipc import current_user_sid
+
+    sid = current_user_sid()
+    sddl = sddl_of_security_attributes(sid)
+    assert sid in sddl, f"DACL 里没有当前用户：{sddl}"
+    assert ";;;SY)" in sddl and ";;;BA)" in sddl, f"系统/管理员权限不该被丢掉：{sddl}"
+
+
+def test_pipe_integrity_label_is_medium_and_no_write_up():
+    """第二个 ``WinError 5`` 的成因：管道对象的强制完整性标签（MIC）。
+
+    提权进程建的管道默认继承 High 标签，界面是 Medium —— Medium 对 High 对象
+    **写**属于 write-up，内核在检查 ACL 之前就拒了，DACL 写得再对也没用。
+    实测对照（同机、同 SID、同 DACL，只差标签）：不给标签时低完整性客户端拿到
+    ``WinError 5``；把标签降到 Low 后连接成功。所以这里断言"标签存在、且不高于
+    普通用户进程"：``NW`` = no-write-up，``ME`` = Medium。
+    """
+    from endingdisk.daemon.ipc import current_user_sid
+
+    sddl = sddl_of_security_attributes(current_user_sid())
+    assert "S:(ML;;NW;;;ME)" in sddl, f"缺少 Medium + no-write-up 的完整性标签：{sddl}"
+
+
+def test_created_pipe_object_really_carries_the_label_and_user_ace():
+    """读回**内核对象**上的描述符。
+
+    前面两条测的是"我们生成了什么 SD"，这条测"内核真的把它贴到管道上了"。
+    区分这两件事很要紧：本次事故里 DACL 一直是写对的，问题是另一层（标签）
+    在 ACL 之前就把连接拒了，光看自己生成的字符串永远发现不了。
+    """
+    from endingdisk.daemon.ipc import PipeClient, PipeServer, current_user_sid
+
+    sid = current_user_sid()
+    name = new_pipe_name()
+    server = PipeServer(name, allow_sids=(sid,))
+    accepted: dict[str, object] = {}
+
+    def listen() -> None:
+        try:
+            accepted["transport"] = server.listen()
+        except OSError as exc:  # pragma: no cover - 建不出管道就没法测
+            accepted["error"] = exc
+
+    thread = threading.Thread(target=listen, daemon=True)
+    thread.start()
+    transport = None
+    try:
+        # 能拿到 GENERIC_READ|GENERIC_WRITE 本身就是第一层证据（标签不挡 Medium）。
+        transport = PipeClient(name).connect(10.0)
+        sddl = object_sddl(transport.handle)
+    finally:
+        if transport is not None:
+            transport.close()
+        thread.join(timeout=5)
+        server_side = accepted.get("transport")
+        if server_side is not None:
+            server_side.close()  # type: ignore[union-attr]
+        else:
+            server.close()
+
+    assert sid in sddl, f"对象上的 DACL 没有当前用户：{sddl}"
+    assert "ML;;NW;;;ME" in sddl, f"对象上的完整性标签不对：{sddl}"
+
+
+def object_sddl(handle: int) -> str:
+    """读回一个内核对象（此处是管道）上的 DACL + 完整性标签，转成 SDDL。"""
     import ctypes
     from ctypes import wintypes
 
-    from endingdisk.daemon.ipc import _kernel32, current_user_sid, security_attributes
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.GetSecurityInfo.restype = wintypes.DWORD
+    advapi.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+    ]
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+
+    # DACL|LABEL。不带 SACL：读 SACL 要 SE_SECURITY 特权，而标签用 LABEL 位就能取到。
+    info = 0x4 | 0x10
+    handles = [wintypes.LPVOID() for _ in range(4)]
+    sd = wintypes.LPVOID()
+    rc = advapi.GetSecurityInfo(
+        wintypes.HANDLE(handle),
+        6,  # SE_KERNEL_OBJECT
+        info,
+        ctypes.byref(handles[0]),
+        ctypes.byref(handles[1]),
+        ctypes.byref(handles[2]),
+        ctypes.byref(handles[3]),
+        ctypes.byref(sd),
+    )
+    assert rc == 0, f"读不回管道对象的描述符（WinError {rc}）"
+    text = ctypes.c_void_p()
+    length = wintypes.ULONG(0)
+    ok = advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        sd, 1, info, ctypes.byref(text), ctypes.byref(length)
+    )
+    assert ok, "对象描述符转 SDDL 失败"
+    from endingdisk.daemon.ipc import _kernel32
+
+    kernel32 = _kernel32()
+    try:
+        return ctypes.wstring_at(text.value) if text.value else ""
+    finally:
+        if text.value:
+            kernel32.LocalFree(text)
+        kernel32.LocalFree(sd)
+
+
+def test_pipe_falls_back_to_dacl_only_when_label_is_refused(monkeypatch):
+    """低完整性进程设标签等于"抬高"，内核给 WinError 1314。
+
+    这时必须退回**只带 DACL**（不能退成默认 DACL，也不能把执行层打死）：
+    对象标签随创建者也是 Low，Medium 调用方写下来是 write-down，本来就不拦。
+    """
+    import ctypes
+
+    from endingdisk.daemon.ipc import PipeServer, current_user_sid
+
+    server = PipeServer(new_pipe_name(), allow_sids=(current_user_sid(),))
+    attempts: list[bool] = []
+
+    def fake_create(attributes):
+        # 用对象身份区分"带标签的那份"和"退回的那份"：两者都不是 None。
+        attempts.append(attributes is server._sa)
+        if attributes is server._sa:
+            ctypes.set_last_error(1314)
+            return None
+        return 4242  # 假句柄：只要不走 ConnectNamedPipe 就够了
+
+    monkeypatch.setattr(server, "_create", fake_create)
+    assert server._open() == 4242
+    assert attempts == [True, False], "应当先试带标签、失败后退回只带 DACL"
+    assert server.label_error == 1314
+    assert server.labelled is False
+
+
+def test_security_sddl_is_a_pure_function():
+    """SDDL 构造是纯函数：没 SID 就返回空串（调用方退回默认 DACL，不该崩）。"""
+    from endingdisk.daemon.ipc import current_user_sid, security_sddl
 
     sid = current_user_sid()
+    text = security_sddl((sid, ""))
+    assert text.startswith("D:(A;;GA;;;SY)(A;;GA;;;BA)"), text
+    assert text.count(sid) == 1, "重复 SID 应当被去重"
+    assert security_sddl(()) == ""
+
+
+def sddl_of_security_attributes(sid: str) -> str:
+    """把 ``security_attributes`` 造出的描述符转回 SDDL（含 SACL，才看得到标签）。"""
+    import ctypes
+    from ctypes import wintypes
+
+    from endingdisk.daemon.ipc import _kernel32, security_attributes
+
     attributes = security_attributes((sid,))
     assert attributes is not None
 
@@ -205,18 +367,17 @@ def test_pipe_dacl_actually_grants_the_calling_user():
     ]
     kernel32 = _kernel32()
 
+    # 0x1F = OWNER|GROUP|DACL|SACL|LABEL。不带 LABEL 就看不到 MIC 标签。
     raw = ctypes.c_void_p()
     ok = advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-        ctypes.c_void_p(attributes.lpSecurityDescriptor), 1, 0x4, ctypes.byref(raw), None
+        ctypes.c_void_p(attributes.lpSecurityDescriptor), 1, 0x1F, ctypes.byref(raw), None
     )
     assert ok, "描述符应当能转回 SDDL"
     try:
-        sddl = ctypes.wstring_at(raw.value) if raw.value else ""
+        return ctypes.wstring_at(raw.value) if raw.value else ""
     finally:
         if raw.value:
             kernel32.LocalFree(raw)
-    assert sid in sddl, f"DACL 里没有当前用户：{sddl}"
-    assert ";;;SY)" in sddl and ";;;BA)" in sddl, f"系统/管理员权限不该被丢掉：{sddl}"
 
 
 def test_helper_command_carries_client_sid():

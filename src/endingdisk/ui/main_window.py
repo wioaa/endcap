@@ -327,7 +327,8 @@ class MainWindow(QMainWindow):
         elif code == "helper":
             hint = (
                 "执行层已经起来了但界面连不上它。最常见的原因是 UAC 里用了"
-                "另一个管理员账户；换成用当前账户授权再试一次。"
+                "另一个管理员账户；换成用当前账户授权再试一次。执行层日志"
+                "（helper.log）里有它实际应用的管道权限。"
             )
         self.action_bar.set_status(message, tone="danger", detail=hint)
         if needs_admin or code in ("internal", "bitmap_failed", "helper"):
