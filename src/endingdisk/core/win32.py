@@ -441,8 +441,9 @@ _POPCOUNT = bytes(bin(i).count("1") for i in range(256))
 def read_volume_bitmap(device_path: str, total_clusters_hint: int) -> VolumeBitmap:
     """读整卷位图。需要管理员（卷句柄本身就要）。
 
-    分块读，每块按"请求多少簇"精确算缓冲大小，避免依赖
-    ``ERROR_MORE_DATA`` 时不可靠的 ``lpBytesReturned``。
+    分块读：每次按"要多少簇"算出精确缓冲大小。**`ERROR_MORE_DATA` 属于正常返回**
+    —— 这个 IOCTL 总是把从起始 LCN 到卷尾的位图往缓冲里灌，灌不下就返回 234 并
+    只填一部分，头部里的 ``BitCount`` 就是这次真正给了多少簇。
     """
     if total_clusters_hint <= 0:
         raise Win32Error("卷簇数未知，无法读位图")
@@ -474,12 +475,20 @@ def read_volume_bitmap(device_path: str, total_clusters_hint: int) -> VolumeBitm
             )
             if not ok:
                 err = ctypes.get_last_error()
-                raise Win32Error(
-                    "读取卷位图失败（需要管理员权限）",
-                    winerror=err,
-                    error_class=classify_winerror(err),
-                )
+                # ERROR_MORE_DATA **不是失败**：这个 IOCTL 会把「从起始 LCN 到卷尾」
+                # 的位图尽量往缓冲里灌，灌不下就返回 234，但缓冲里是**有效数据**，
+                # 头部已经写好了实际的起始 LCN 和本次给出的簇数。把它当致命错误，
+                # 结果是任何一块盘都扫不了（实测 C: 直接报「需要管理员权限」，
+                # 因为 winerror 被吞成了 0）。
+                if err != ERROR_MORE_DATA:
+                    raise Win32Error(
+                        "读取卷位图失败",
+                        winerror=err,
+                        error_class=classify_winerror(err),
+                    )
             start_lcn, bit_count = struct.unpack_from("<qq", out.raw[:16])
+            # 装不下的那次只填了缓冲这么多，按字节数裁一下，别把越界部分当数据。
+            bit_count = min(bit_count, (buf_size - 16) * 8)
             if bit_count <= 0:
                 break
             if start_lcn != lcn:

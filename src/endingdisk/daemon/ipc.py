@@ -14,23 +14,26 @@ Administrators 组，当前用户自己的 SID 根本不在里面。结果就是
 
 **光有 DACL 还不够，必须写强制完整性标签**（踩过的坑之二，也是更隐蔽的那个）：
 管道对象同样受 MIC（Mandatory Integrity Control）管辖，对象标签在创建时从
-创建者令牌继承。提权进程的标签是 High，界面是 Medium —— Medium 对 High
-对象**写**属于 write-up，内核在 DACL 之前就按标签拒了，**即使 DACL 把完整
-读写明确给了这个用户**，返回的仍然是 ``WinError 5``。症状和上一条一模一样，
-所以只改 DACL 会得到"我明明授权了它还是拒绝"的假象。
+创建者令牌继承。提权进程的标签是 High，界面通常 Medium、偶尔 **Low** ——
+低等级对高等级的对象**写**属于 write-up，内核在 DACL 之前就按标签拒了，
+**即使 DACL 把完整读写明确给了这个用户**，返回的仍然是 ``WinError 5``。
+症状和上一条一模一样，所以只改 DACL 会得到"我明明授权了它还是拒绝"的假象。
 
 实测对照（同一台机器、同一个 SID、同一个 DACL，只差标签）：
 
-============================  ==========================
-对象标签                       低完整性客户端连接
-============================  ==========================
-（未指定，随创建者 = Medium）  ``WinError 5``
-``S:(ML;;NW;;;LW)``            成功
-============================  ==========================
+====================================  ======================  ==================
+对象标签                                Medium 客户端           Low 客户端
+====================================  ======================  ==================
+（未指定，随创建者）                    看创建者                ``WinError 5``
+``S:(ML;;NW;;;ME)``                    成功                    ``WinError 5``
+``S:(ML;;NW;;;LW)``                    成功                    成功
+====================================  ======================  ==================
 
-所以 DACL 后面固定跟一个 ``NW``（no-write-up）+ ``ME``（Medium）的标签：
-Medium 及以上的调用方都能写，比创建者的 High 低一级正是我们要的"降到普通
-用户能碰的高度"，同时不会低于任何真实调用方。
+所以标签固定降到 **Low**（``LW``）而不是 Medium：界面被低完整性启动器拉起时
+也是 Low，标到 Medium 仍然连不上（实测踩过 —— 用户那次就是从低完整性启动器
+开的界面）。降到 Low 只影响"同一用户内哪些完整性等级能连"，而这个工具的准入
+边界本来就不是完整性等级，而是 DACL（同一用户）+ 父进程 PID + 一次性 token，
+这三道门一条都没放宽。
 
 安全模型（写清楚，因为它决定了这个工具的边界）：
 
@@ -101,13 +104,16 @@ _SDDL_REVISION_1 = 1
 #: generic mapping 才落到具体权限上；写具体值最不容易出意外。
 _PIPE_RW = 0x12019F
 
-#: 强制完整性标签：``ML`` = 对象标签，``NW`` = no-write-up，``ME`` = Medium。
+#: 强制完整性标签：``ML`` = 对象标签，``NW`` = no-write-up，``LW`` = Low。
 #:
-#: 少了它，提权进程建出的管道是 High 标签，Medium 的界面连过去会在**检查
+#: 少了它，提权进程建出的管道是 High 标签，低/中等完整性的界面连过去会在**检查
 #: DACL 之前**就被 MIC 拒掉（也是 ``WinError 5``）—— 只看 DACL 永远查不出来。
-#: 标到 Medium 而不是 Low：调用方就是普通用户进程，Medium 恰好够；如果用户
-#: 把界面也用管理员跑起来，High 写 Medium 是 write-down，照样放行。
-_LABEL_SDDL = "S:(ML;;NW;;;ME)"
+#:
+#: 标到 **Low** 而不是 Medium：界面正常是 Medium，但被低完整性启动器（沙箱、
+#: 某些包管理器的子进程）拉起时就是 Low，Medium 标签对它是 write-up，实测连不上。
+#: 降到 Low 之后 Low/Medium/High 三种调用方都能写；准入边界仍在 DACL + PID +
+#: token 上，没有放宽。
+_LABEL_SDDL = "S:(ML;;NW;;;LW)"
 
 
 class ConnectionClosed(Exception):
@@ -524,16 +530,9 @@ class PipeServer:
     def _open(self) -> int:
         """建出管道句柄（不连接）。带标签失败时退回只带 DACL 的那份。
 
-        退回的理由：**标签只能降、不能升**。
-
-        * 提权进程（High）设 ``ME`` 是降级 → 放行，正是我们要的；
-        * Medium 进程设 ``ME`` 是持平 → 放行；
-        * Low 进程设 ``ME`` 就是抬高 → 内核要 ``SeRelabelPrivilege``，报
-          ``WinError 1314``（实测：从低完整性 shell 跑 ``--helper`` 就是这个
-          错误码；冻结产物被某些启动器拉起时也会落到 Low）。
-
-        第三种情况不设标签反而正确：对象标签随创建者 = Low，Medium 调用方写下来
-        是 write-down，不会被拦。所以这里退回，而不是把整个执行层打死。
+        退回的保底理由：**标签只能降、不能升**。Low 已经是最低一档，所以正常情况下
+        谁都能把标签设成 Low；真遇上策略不让设（或将来标签再调整），退回到只带
+        DACL 也不能把执行层打死 —— 那种情况下对象标签随创建者，不会高于调用方。
         """
         handle = self._create(self._sa)
         if handle is not None:
@@ -555,15 +554,16 @@ class PipeServer:
 
     def listen(self) -> PipeTransport:
         """创建管道并阻塞等待客户端。返回已连接的传输对象。"""
-        self._handle = self._open()
-        ok = self._lib.ConnectNamedPipe(wintypes.HANDLE(self._handle), None)
+        handle = self._open()
+        self._handle = handle
+        ok = self._lib.ConnectNamedPipe(wintypes.HANDLE(handle), None)
         if not ok:
             err = ctypes.get_last_error()
             if err != ERROR_PIPE_CONNECTED:
-                self._lib.CloseHandle(wintypes.HANDLE(self._handle))
+                self._lib.CloseHandle(wintypes.HANDLE(handle))
                 self._handle = None
                 raise OSError(err, f"等待客户端连接失败（WinError {err}）")
-        return PipeTransport(self._handle, lib=self._lib)
+        return PipeTransport(handle, lib=self._lib)
 
     def recycle(self, transport: PipeTransport) -> None:
         """一次会话结束：断开并让下一次 listen 新建实例。"""
@@ -578,9 +578,10 @@ class PipeServer:
             self._handle = None
 
     def close(self) -> None:
-        if self._handle:
-            self._lib.CloseHandle(wintypes.HANDLE(self._handle))
-            self._handle = None
+        handle = self._handle
+        self._handle = None
+        if handle:
+            self._lib.CloseHandle(wintypes.HANDLE(handle))
 
 
 class PipeClient:

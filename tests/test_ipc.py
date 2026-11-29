@@ -193,19 +193,21 @@ def test_pipe_dacl_actually_grants_the_calling_user():
     assert ";;;SY)" in sddl and ";;;BA)" in sddl, f"系统/管理员权限不该被丢掉：{sddl}"
 
 
-def test_pipe_integrity_label_is_medium_and_no_write_up():
+def test_pipe_integrity_label_is_low_and_no_write_up():
     """第二个 ``WinError 5`` 的成因：管道对象的强制完整性标签（MIC）。
 
-    提权进程建的管道默认继承 High 标签，界面是 Medium —— Medium 对 High 对象
-    **写**属于 write-up，内核在检查 ACL 之前就拒了，DACL 写得再对也没用。
-    实测对照（同机、同 SID、同 DACL，只差标签）：不给标签时低完整性客户端拿到
-    ``WinError 5``；把标签降到 Low 后连接成功。所以这里断言"标签存在、且不高于
-    普通用户进程"：``NW`` = no-write-up，``ME`` = Medium。
+    提权进程建的管道默认继承 High 标签；界面通常是 Medium，被低完整性启动器
+    拉起时还会是 Low。低等级对高等级的对象**写**属于 write-up，内核在检查 ACL
+    之前就拒了，DACL 写得再对也没用。
+
+    实测对照（同机、同 SID、同 DACL，只差标签）：不给标签时 Low 客户端拿到
+    ``WinError 5``；标成 ``ME`` 时 Medium 能连、**Low 仍然拿到 5**；标成 ``LW``
+    两种都能连。所以这里断言标签是 ``LW``：``NW`` = no-write-up，``LW`` = Low。
     """
     from endingdisk.daemon.ipc import current_user_sid
 
     sddl = sddl_of_security_attributes(current_user_sid())
-    assert "S:(ML;;NW;;;ME)" in sddl, f"缺少 Medium + no-write-up 的完整性标签：{sddl}"
+    assert "S:(ML;;NW;;;LW)" in sddl, f"缺少 Low + no-write-up 的完整性标签：{sddl}"
 
 
 def test_created_pipe_object_really_carries_the_label_and_user_ace():
@@ -246,7 +248,7 @@ def test_created_pipe_object_really_carries_the_label_and_user_ace():
             server.close()
 
     assert sid in sddl, f"对象上的 DACL 没有当前用户：{sddl}"
-    assert "ML;;NW;;;ME" in sddl, f"对象上的完整性标签不对：{sddl}"
+    assert "ML;;NW;;;LW" in sddl, f"对象上的完整性标签不对：{sddl}"
 
 
 def object_sddl(handle: int) -> str:

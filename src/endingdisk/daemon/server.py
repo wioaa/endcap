@@ -45,6 +45,11 @@ IDLE_EXIT_S = 30 * 60
 #: 这个管理员进程不该继续挂着 —— 用户连点几次分析就会攒出一堆。
 CONNECT_EXIT_S = 120.0
 
+#: 等客户端建第二条（事件）管道的时间上限。客户端先连请求管道、再连事件管道，
+#: 中间可能被杀掉/被拒；无限等下去会让这个提权进程永远卡在 ``ConnectNamedPipe``
+#: 里，看门狗也救不了（它看到 ``_req`` 已就绪就跳过）。
+EVT_WAIT_S = 20.0
+
 #: 这些操作可能跑几分钟，必须放到工作线程，好让「停止」能被读到。
 _LONG_OPS = {"scan", "analyze", "tier", "apply"}
 
@@ -67,8 +72,8 @@ class HelperServer:
         log=None,
     ) -> None:
         # 两条管道都要显式 DACL **和**完整性标签（见 ipc 模块注释）：
-        # 提权进程默认建出的管道既没有当前用户 SID，标签又是 High，
-        # 界面（标准令牌、Medium）连上来会在两个层面分别被拒，报的都是
+        # 提权进程默认建出的管道既没有当前用户 SID，标签又是 High；界面通常
+        # Medium、被低完整性启动器拉起时还是 Low，两个层面各拒一次，报的都是
         # WinError 5 —— 所以两样都得给。
         allow = tuple(s for s in (current_user_sid(), client_sid) if s)
         self._log = log or (lambda text: None)
@@ -90,6 +95,7 @@ class HelperServer:
         self._last_activity = time.monotonic()
         self._ever_connected = False
         self._label_logged = False
+        self._evt_deadline = 0.0
         self._quit = False
 
     # -- 主循环 -----------------------------------------------------------
@@ -122,7 +128,11 @@ class HelperServer:
         """连上两条管道 + PID 校验 + 握手。任何一步不对就断开，绝不降级放行。"""
         self._req = self._req_pipe.listen()
         # 请求管道一接通就建事件管道：客户端此刻正在重试创建它，建好即连上。
+        # 客户端也可能连上请求管道就死了 —— 那就没人来建第二条，这里会一直阻塞，
+        # 所以给看门狗一个期限（见 _start_watchdog），到点直接退出进程。
+        self._evt_deadline = time.monotonic() + EVT_WAIT_S
         self._evt = self._evt_pipe.listen()
+        self._evt_deadline = 0.0
         self._last_activity = time.monotonic()
         self._log_labels_once()
 
@@ -178,11 +188,11 @@ class HelperServer:
         for role, pipe in (("请求", self._req_pipe), ("事件", self._evt_pipe)):
             if not pipe.label_error:
                 continue
-            # 标签设不上只有一种原因：本进程完整性等级低于 Medium（设标签等于抬高，
-            # 内核要 SeRelabelPrivilege）。这时对象标签随创建者也是 Low，不需要标签。
+            # 标签设不上只可能是策略或实现层面拦了（Low 已经是最低一档，通常能设）。
+            # 这时对象标签随创建者，不会高于调用方，退回只带 DACL 也不会被 MIC 拦。
             self._log(
                 f"{role}管道没能设置完整性标签（WinError {pipe.label_error}）："
-                "执行层跑在低完整性下，退回只带 DACL 的安全属性"
+                "退回只带 DACL 的安全属性"
             )
 
     def _drop_client(self) -> None:
@@ -293,6 +303,11 @@ class HelperServer:
         def watch() -> None:
             while not self._quit:
                 time.sleep(5)
+                # 客户端连了请求管道却没建事件管道：这个进程已经没用了，
+                # 而且正卡在 ConnectNamedPipe 里等一个永远不会来的连接。
+                if self._evt_deadline and time.monotonic() > self._evt_deadline:
+                    self._log(f"客户端 {EVT_WAIT_S:.0f} 秒内没建事件管道，退出")
+                    os._exit(0)
                 if self._req is not None:
                     continue
                 idle = time.monotonic() - self._last_activity

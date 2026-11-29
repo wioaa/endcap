@@ -30,6 +30,7 @@ __all__ = [
     "HelperError",
     "HelperClient",
     "helper_command",
+    "helper_workdir",
     "new_pipe_name",
     "spawn_helper",
 ]
@@ -75,6 +76,20 @@ def helper_command(
     return exe, f'-m endingdisk.daemon {args}'
 
 
+def helper_workdir(exe: str) -> str | None:
+    """执行层的工作目录。
+
+    打包后就是 exe 所在目录（它自己找得到 ``_internal``）。
+
+    源码模式下执行层是 ``pythonw -m endingdisk.daemon``：``-m`` 只把**当前目录**
+    放进 ``sys.path``，所以工作目录必须是 ``src``，否则子进程 import 不到包、
+    在没有控制台的情况下静默退出 —— 表现成「点了没反应 / 日志一条都没有」。
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(exe) or None
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
 def spawn_helper(pipe_name: str, token: str, parent_pid: int) -> None:
     """用 UAC 拉起执行层。
 
@@ -94,7 +109,7 @@ def spawn_helper(pipe_name: str, token: str, parent_pid: int) -> None:
         ctypes.c_wchar_p,
         ctypes.c_int,
     ]
-    workdir = os.path.dirname(exe) or None
+    workdir = helper_workdir(exe)
     result = shell32.ShellExecuteW(None, "runas", exe, params, workdir, 0)
     code = int(result or 0)
     if code <= 32:

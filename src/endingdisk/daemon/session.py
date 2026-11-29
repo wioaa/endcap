@@ -324,7 +324,9 @@ class JobSession:
             return reader(volume.device_path, volume.total_clusters)
         except Win32Error as exc:
             raise RequestError(
-                f"读不到 {volume.letter} 的卷位图：{exc.message}",
+                # 用 str(exc) 而不是 exc.message：后者把 WinError 码吞掉了，
+                # 现场只剩一句「需要管理员权限」，而 0/5 之外的原因全都看不出来。
+                f"读不到 {volume.letter} 的卷位图：{exc}",
                 code="bitmap_failed",
                 needs_admin=exc.winerror in (5, 0),
             ) from exc

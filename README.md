@@ -20,7 +20,7 @@ Windows · NTFS · Python 3.11+ · 界面 PySide6 · 内核零第三方依赖
    裸写已挂载的卷会覆盖 `$MFT` 指着的数据，损坏是"看起来成功了"那种。
 3. **清场档会搬动别的文件**，执行前有二次确认，并列出要动谁、动多少。
 
-> **当前状态（1.0.0E）**：分析、四档规划、执行前复核、进程间协议、界面全流程
+> **当前状态（1.0.0G）**：分析、四档规划、执行前复核、进程间协议、界面全流程
 > 均在合成卷与真实文件上验过；**真实 `FSCTL_MOVE_FILE` 仍未在管理员权限下跑过
 > 完整任务**（本机当前是普通用户）。第一次请在可丢弃的数据上试。
 
@@ -125,7 +125,7 @@ python packaging/build.py
 | 产物 | 说明 |
 | --- | --- |
 | `dist/EndingDisk/EndingDisk.exe` | 唯一入口：双击 = 界面；`--helper` = 执行层；子命令 = 命令行 |
-| `dist/EndingDisk-1.0.0E-win64.zip` | 解包即用 |
+| `dist/EndingDisk-1.0.0G-win64.zip` | 解包即用 |
 | `dist/SHA256SUMS.txt` | 校验和 |
 
 脚本会验证版本号、三种模式（界面 / `--helper` / 命令行）能否启动、合成卷自检、
@@ -194,4 +194,4 @@ PYTHONPATH=src python scripts/shots.py    # 原生平台截图（中文不会变
 依赖只向下：`ui → daemon → core → win32`，三者共享 `contract`。内核不依赖 Qt。
 
 版本号：`pyproject.toml` 的 `version` 只写三段（PEP 440 合法），字母放
-`[tool.endingdisk].revision`，由代码拼成 `1.0.0E`。`tests/test_version.py` 盯着这件事。
+`[tool.endingdisk].revision`，由代码拼成 `1.0.0G`。`tests/test_version.py` 盯着这件事。
