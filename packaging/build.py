@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""封包：图标 → 版本资源 → 两个 exe → zip → 校验和。
+"""封包：图标 → 版本资源 → **一个** exe → zip → 校验和。
 
 产物：
 
-    dist/EndingDisk/EndingDisk.exe        图形界面（普通权限）
-    dist/EndingDisk/EndingDisk-helper.exe 执行层（提权后无界面）
-    dist/EndingDisk/EndingDisk-cli.exe    命令行
-    dist/EndingDisk-<ver>-win64.zip       解包即用
+    dist/Endcap/Endcap.exe          双击 = 图形界面；``--helper`` = 执行层；子命令 = 命令行
+    dist/Endcap-<ver>-win64.zip     解包即用
     dist/SHA256SUMS.txt
+
+只出一个 exe 是硬约束：PyInstaller onedir 的 exe 必须和 ``_internal`` 同级，
+挪进子目录就报 "Failed to start embedded python interpreter!"；多放几个 exe
+则会让用户点错（按名称排序 ``-cli``/``-helper`` 都排在前面，双击表现为没反应）。
 
 脚本**自己验证产物**：版本号对不对、CLI 能不能起来、合成卷自检过不过。
 源码树里测试全绿不代表 exe 能起来（PyInstaller 漏模块是常见事故）。
@@ -26,11 +28,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from endingdisk import APP_NAME, VERSION_TUPLE, __version__  # noqa: E402
+from endcap import APP_NAME, VERSION_TUPLE, __version__  # noqa: E402
 
-DIST = Path(os.environ.get("ENDINGDISK_DIST") or ROOT / "dist")
-BUILD = Path(os.environ.get("ENDINGDISK_BUILD") or ROOT / "build")
-ICON = ROOT / "packaging" / "endingdisk.ico"
+DIST = Path(os.environ.get("ENDCAP_DIST") or ROOT / "dist")
+BUILD = Path(os.environ.get("ENDCAP_BUILD") or ROOT / "build")
+ICON = ROOT / "packaging" / "endcap.ico"
 VERSION_FILE = BUILD / "version_info.txt"
 
 
@@ -63,6 +65,7 @@ def ensure_not_running() -> None:
     看起来像程序坏了，其实是打包留下的半成品。
 
     helper 尤其容易残留：提权进程如果一直没人连，旧版本会挂满 30 分钟。
+    现在执行层就是同一个 exe 的 ``--helper`` 模式，所以这里也认这个通用名字。
     """
     busy = running_images()
     if not busy:
@@ -72,7 +75,8 @@ def ensure_not_running() -> None:
         + "、".join(busy)
         + "\n它们锁住了 exe 与 _internal 里的 DLL，继续打包只会留下残缺目录。\n"
         "请先关掉程序；如果界面已经不在，用管理员 PowerShell 清理残余执行层：\n"
-        "  Get-Process EndingDisk-helper -ErrorAction SilentlyContinue | Stop-Process -Force"
+        "  Get-Process Endcap -ErrorAction SilentlyContinue |\n"
+        "    Where-Object { $_.CommandLine -like '*--helper*' } | Stop-Process -Force"
     )
 
 
@@ -120,11 +124,11 @@ def write_version_file() -> None:
                     date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('080404B0', [
-        StringStruct('FileDescription', 'EndingDisk - 把大文件钉到卷尾'),
+        StringStruct('FileDescription', 'Endcap - 把大文件钉到卷尾'),
         StringStruct('FileVersion', '{__version__}'),
-        StringStruct('InternalName', 'EndingDisk'),
-        StringStruct('OriginalFilename', 'EndingDisk.exe'),
-        StringStruct('ProductName', 'EndingDisk'),
+        StringStruct('InternalName', 'Endcap'),
+        StringStruct('OriginalFilename', 'Endcap.exe'),
+        StringStruct('ProductName', 'Endcap'),
         StringStruct('ProductVersion', '{__version__}')])]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])
   ]

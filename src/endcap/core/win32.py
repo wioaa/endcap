@@ -609,8 +609,8 @@ def relaunch_as_admin() -> bool:
             params = args
         else:
             # 源码运行时 sys.argv[0] 是 __main__.py，直接拼参数会把 "gui"
-            # 当脚本路径。必须显式补 -m endingdisk。
-            params = f"-m endingdisk {args}".strip()
+            # 当脚本路径。必须显式补 -m endcap。
+            params = f"-m endcap {args}".strip()
         result = shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
         return int(result or 0) > 32
     except OSError:

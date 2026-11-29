@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from endingdisk.contract.models import Tier
-from endingdisk.core.demo import DemoExecutor, build_demo_scene
+from endcap.contract.models import Tier
+from endcap.core.demo import DemoExecutor, build_demo_scene
 
 
 def test_demo_scene_is_fragmented_and_tail_blocked():

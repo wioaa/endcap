@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from endingdisk.contract.models import Extent
-from endingdisk.core.freemap import FreeSpace, IntervalSet
+from endcap.contract.models import Extent
+from endcap.core.freemap import FreeSpace, IntervalSet
 
 
 def fs(*spans: tuple[int, int], total: int = 1000) -> FreeSpace:

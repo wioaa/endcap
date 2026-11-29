@@ -4,7 +4,7 @@
 # 只读 summary 一行 + failures[].next，不要自己解读原始输出。
 
 [project]
-name = "endingdisk"
+name = "endcap"
 report = ".testflow/last-run.json"
 
 [profiles.default]

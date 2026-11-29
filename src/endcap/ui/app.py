@@ -26,7 +26,7 @@ def run_gui(
     log(f"启动 v{__version__} frozen={getattr(sys, 'frozen', False)} demo={demo}")
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     app = QApplication(sys.argv[:1])
-    app.setApplicationName("EndingDisk")
+    app.setApplicationName("Endcap")
     apply_theme(app, DARK)
     window = MainWindow(demo=demo, demo_delay=demo_delay)
     window.show()

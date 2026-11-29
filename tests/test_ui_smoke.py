@@ -16,8 +16,8 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtTest import QTest  # noqa: E402
 
-from endingdisk.contract.models import Tier  # noqa: E402
-from endingdisk.ui.main_window import MainWindow  # noqa: E402
+from endcap.contract.models import Tier  # noqa: E402
+from endcap.ui.main_window import MainWindow  # noqa: E402
 
 
 def _wait(win: MainWindow, predicate, timeout: float = 20.0) -> None:

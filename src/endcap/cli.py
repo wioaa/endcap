@@ -30,7 +30,7 @@ def _tier(value: str) -> Tier:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="endingdisk",
+        prog="endcap",
         description=f"{APP_NAME} {__version__} —— 把一个大文件搬到卷尾并压成连续段",
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")

@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "endingdisk"
+name = "endcap"
 version = "1.1.0"
 description = "把一个大文件搬到卷尾并压成连续段"
 requires-python = ">=3.11"
@@ -14,7 +14,7 @@ ui = ["PySide6>=6.6"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
-endingdisk = "endingdisk.__main__:main"
+endcap = "endcap.__main__:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -23,10 +23,10 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 # 版本号约定与旧项目一致：三段写在 [project].version（PEP 440 合法），
-# 小版本字母放这里，由 endingdisk/__init__.py 拼成 1.0.0A 对外展示。
-# `1.0.0A` 不是合法 PEP 440，放进 version 字段 pip 会直接拒绝。
-[tool.endingdisk]
-revision = "A"
+# 小版本字母放这里，由 endcap/__init__.py 拼成 1.1.0B 对外展示。
+# `1.1.0B` 不是合法 PEP 440，放进 version 字段 pip 会直接拒绝。
+[tool.endcap]
+revision = "B"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -12,12 +12,12 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from endingdisk.contract.models import Extent, Tier, TierPlan  # noqa: E402
-from endingdisk.ui.main_window import _replace, _subtract  # noqa: E402
-from endingdisk.ui.theme import DARK  # noqa: E402
-from endingdisk.ui.widgets.disk_map import DiskMap, _Spans  # noqa: E402
-from endingdisk.ui.widgets.plan_preview import PlanPreview  # noqa: E402
-from endingdisk.ui.widgets.tier_choice import TierChoice  # noqa: E402
+from endcap.contract.models import Extent, Tier, TierPlan  # noqa: E402
+from endcap.ui.main_window import _replace, _subtract  # noqa: E402
+from endcap.ui.theme import DARK  # noqa: E402
+from endcap.ui.widgets.disk_map import DiskMap, _Spans  # noqa: E402
+from endcap.ui.widgets.plan_preview import PlanPreview  # noqa: E402
+from endcap.ui.widgets.tier_choice import TierChoice  # noqa: E402
 
 
 def brute_hits(spans, lo, hi) -> bool:

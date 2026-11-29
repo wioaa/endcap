@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from endingdisk.contract.models import (
+from endcap.contract.models import (
     Extent,
     FileInfo,
     FileRun,
@@ -74,7 +74,7 @@ def test_plan_hash_stable_and_content_sensitive():
         runs=(FileRun(0, 10, 2),),
         volume_clusters=100,
     )
-    from endingdisk.contract.models import VolumeInfo
+    from endcap.contract.models import VolumeInfo
 
     vol = VolumeInfo("D:\\", "\\\\.\\D:", "", "NTFS", 4096, 100, 50)
     plan = Plan(

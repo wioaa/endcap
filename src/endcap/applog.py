@@ -6,7 +6,7 @@
 * 启动链路上每一步都往 ``app.log`` 写一行（版本、是否已显示窗口、退出码）；
 * 真抛了异常，单独落一份 ``crash.log`` 并弹框告诉用户文件在哪。
 
-**位置不只一个**：默认 ``%LOCALAPPDATA%\\EndingDisk``，写不进去就退到 exe
+**位置不只一个**：默认 ``%LOCALAPPDATA%\\Endcap``，写不进去就退到 exe
 同目录，再退到当前目录。打包后的进程环境可能和开发时不一样（环境变量、
 工作目录都可能变），只认一个路径迟早会遇到"日志一条都没有、现场全丢"。
 """
@@ -48,9 +48,9 @@ def candidates() -> list[Path]:
             pass
     local = os.environ.get("LOCALAPPDATA")
     if local:
-        out.append(Path(local) / "EndingDisk")
+        out.append(Path(local) / "Endcap")
     try:
-        out.append(Path.home() / "AppData" / "Local" / "EndingDisk")
+        out.append(Path.home() / "AppData" / "Local" / "Endcap")
     except RuntimeError:
         pass
     out.append(Path.cwd())

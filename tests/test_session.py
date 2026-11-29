@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from endingdisk.contract.models import (
+from endcap.contract.models import (
     Extent,
     FileInfo,
     FileRun,
@@ -21,10 +21,10 @@ from endingdisk.contract.models import (
     Tier,
     VolumeInfo,
 )
-from endingdisk.contract.wire import unpack_analysis, unpack_volume
-from endingdisk.core.executor import ExecutionReport, JobState
-from endingdisk.core.win32 import VolumeBitmap
-from endingdisk.daemon.session import MAP_BUCKETS, JobSession, RequestError
+from endcap.contract.wire import unpack_analysis, unpack_volume
+from endcap.core.executor import ExecutionReport, JobState
+from endcap.core.win32 import VolumeBitmap
+from endcap.daemon.session import MAP_BUCKETS, JobSession, RequestError
 
 CLUSTER = 4096
 TOTAL = 20_000
@@ -239,8 +239,8 @@ def test_scan_caches_bitmap_for_analyze():
 
 def test_demo_reports_single_run_after_applying():
     """演示模式搬完再分析，必须看到"1 段"，而不是又回到 137 段。"""
-    from endingdisk.contract.wire import unpack_analysis
-    from endingdisk.ui.session import DemoSession
+    from endcap.contract.wire import unpack_analysis
+    from endcap.ui.session import DemoSession
 
     session = DemoSession(delay_s=0.0)
     mount = "I:" + chr(92)
@@ -268,9 +268,9 @@ def test_demo_reports_single_run_after_applying():
 
 def test_find_returns_ranked_candidates_and_rules_echo():
     """``find`` 只做转手：规则钳制 + 打包 + 元信息，排名由 finder 给。"""
-    from endingdisk.contract.models import Candidate
-    from endingdisk.contract.wire import unpack_candidate
-    from endingdisk.core.finder import FindResult
+    from endcap.contract.models import Candidate
+    from endcap.contract.wire import unpack_candidate
+    from endcap.core.finder import FindResult
 
     seen_rules = {}
     events: list[dict] = []
@@ -310,7 +310,7 @@ def test_find_returns_ranked_candidates_and_rules_echo():
 
 def test_find_clamps_absurd_rules():
     """界面传 0 / 负数 / 超大值都要被钳到能跑的范围内，不能让执行层去扫整块盘。"""
-    from endingdisk.core.finder import FindResult
+    from endcap.core.finder import FindResult
 
     seen = {}
     events: list[dict] = []

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from endingdisk.ui.format import fmt_bytes, fmt_count, fmt_duration, fmt_percent
+from endcap.ui.format import fmt_bytes, fmt_count, fmt_duration, fmt_percent
 
 
 def test_fmt_bytes():

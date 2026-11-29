@@ -17,16 +17,16 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("ENDINGDISK_CONFIG", str(Path(tempfile.gettempdir()) / "endingdisk-smoke.json"))
+os.environ.setdefault("ENDCAP_CONFIG", str(Path(tempfile.gettempdir()) / "endcap-smoke.json"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from endingdisk.contract.models import Tier  # noqa: E402
-from endingdisk.ui.main_window import MainWindow  # noqa: E402
-from endingdisk.ui.theme import DARK, apply_theme  # noqa: E402
+from endcap.contract.models import Tier  # noqa: E402
+from endcap.ui.main_window import MainWindow  # noqa: E402
+from endcap.ui.theme import DARK, apply_theme  # noqa: E402
 
 
 def wait_until(predicate, timeout: float = 25.0) -> bool:

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from endingdisk.contract.models import FileInfo, FileRun, VolumeInfo
-from endingdisk.core.safety import check_target, is_protected
+from endcap.contract.models import FileInfo, FileRun, VolumeInfo
+from endcap.core.safety import check_target, is_protected
 
 CLUSTER = 4096
 DEVICE = r"\\.\D:"

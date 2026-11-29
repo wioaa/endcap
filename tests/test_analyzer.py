@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from endingdisk.contract.models import FileInfo, FileRun, VolumeInfo
-from endingdisk.core.analyzer import AnalysisError, Analyzer
-from endingdisk.core.planner import PlanParams
-from endingdisk.core.win32 import VolumeBitmap, Win32Error
+from endcap.contract.models import FileInfo, FileRun, VolumeInfo
+from endcap.core.analyzer import AnalysisError, Analyzer
+from endcap.core.planner import PlanParams
+from endcap.core.win32 import VolumeBitmap, Win32Error
 
 CLUSTER = 1024 * 1024
 TOTAL = 10_000

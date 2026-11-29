@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from endingdisk.ui import settings
+from endcap.ui import settings
 
 
 def test_roundtrip():

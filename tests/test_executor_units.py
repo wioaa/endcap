@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from endingdisk.core.executor import _range_allocated, _range_at
+from endcap.core.executor import _range_allocated, _range_at
 
 
 def test_range_allocated_accepts_multiple_runs():

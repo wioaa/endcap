@@ -7,8 +7,8 @@
 **为什么只打一个 exe**：PyInstaller 的 onedir 产物，可执行文件必须和
 ``_internal`` 同级 —— 把 helper 放进 ``bin/`` 后它找不到 ``_internal``，直接弹
 "Failed to start embedded python interpreter!" 然后阻塞等待点击。而把三个 exe
-平铺在根目录，用户又很容易点到 ``EndingDisk-cli.exe`` 或 ``EndingDisk-helper.exe``
-（按名称排序它们都排在 ``EndingDisk.exe`` 前面），表现就是"双击没反应"。
+平铺在根目录，用户又很容易点到 ``Endcap-cli.exe`` 或 ``Endcap-helper.exe``
+（按名称排序它们都排在 ``Endcap.exe`` 前面），表现就是"双击没反应"。
 
 一个 exe + 一份 ``_internal``，两个问题一起消失。
 """
@@ -26,7 +26,7 @@ def _fatal(exc: BaseException) -> int:
     """留下证据 + 告诉用户去哪看。它自己再失败也不能把异常抛出去。"""
     path = ""
     try:
-        from endingdisk.applog import write_crash
+        from endcap.applog import write_crash
 
         path = str(write_crash(exc))
     except Exception:
@@ -37,7 +37,7 @@ def _fatal(exc: BaseException) -> int:
         text = f"启动失败：{type(exc).__name__}: {exc}"
         if path:
             text += f"\n\n详细信息已写入：\n{path}"
-        ctypes.windll.user32.MessageBoxW(None, text, "EndingDisk 无法启动", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, text, "Endcap 无法启动", 0x10)
     except Exception:
         pass
     return 1
@@ -45,10 +45,10 @@ def _fatal(exc: BaseException) -> int:
 
 def _dispatch(argv: list[str]) -> int:
     if argv and argv[0] == "--helper":
-        from endingdisk.daemon.__main__ import main as helper_main
+        from endcap.daemon.__main__ import main as helper_main
 
         return helper_main(argv[1:])
-    from endingdisk.cli import main
+    from endcap.cli import main
 
     if argv and (argv[0] in CLI_COMMANDS or argv[0] in CLI_FLAGS):
         return main(argv)

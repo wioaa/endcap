@@ -11,9 +11,9 @@ import os
 
 import pytest
 
-from endingdisk.contract.models import Candidate, FindRules, VolumeInfo
-from endingdisk.core import finder
-from endingdisk.core.finder import PRESETS, find_candidates, window_of
+from endcap.contract.models import Candidate, FindRules, VolumeInfo
+from endcap.core import finder
+from endcap.core.finder import PRESETS, find_candidates, window_of
 
 
 def make_volume(

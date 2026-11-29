@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from endingdisk.daemon.client import HelperClient, HelperError, new_pipe_name
-from endingdisk.daemon.server import HelperServer, events_name
+from endcap.daemon.client import HelperClient, HelperError, new_pipe_name
+from endcap.daemon.server import HelperServer, events_name
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="命名管道只在 Windows 上")
 
@@ -50,7 +50,7 @@ class StubSession:
         if op == "boom":
             raise RuntimeError("执行层炸了")
         if op == "reject":
-            from endingdisk.daemon.session import RequestError
+            from endcap.daemon.session import RequestError
 
             raise RequestError("这个盘不行", code="no_volume")
         raise AssertionError(f"未知 op {op}")
@@ -161,14 +161,14 @@ def test_events_pipe_name_is_derived():
 
 
 def test_current_user_sid_looks_like_a_sid():
-    from endingdisk.daemon.ipc import current_user_sid
+    from endcap.daemon.ipc import current_user_sid
 
     sid = current_user_sid()
     assert sid.startswith("S-1-5-"), f"取到的不是 SID：{sid!r}"
 
 
 def test_security_attributes_cache_and_fallback():
-    from endingdisk.daemon.ipc import current_user_sid, security_attributes
+    from endcap.daemon.ipc import current_user_sid, security_attributes
 
     sid = current_user_sid()
     first = security_attributes((sid,))
@@ -185,7 +185,7 @@ def test_pipe_dacl_actually_grants_the_calling_user():
     在里面，界面（标准令牌）连过去就被拒。这里把描述符转回 SDDL 读一遍，
     确认用户 SID 真的进去了，而不是"调用没报错"。
     """
-    from endingdisk.daemon.ipc import current_user_sid
+    from endcap.daemon.ipc import current_user_sid
 
     sid = current_user_sid()
     sddl = sddl_of_security_attributes(sid)
@@ -204,7 +204,7 @@ def test_pipe_integrity_label_is_low_and_no_write_up():
     ``WinError 5``；标成 ``ME`` 时 Medium 能连、**Low 仍然拿到 5**；标成 ``LW``
     两种都能连。所以这里断言标签是 ``LW``：``NW`` = no-write-up，``LW`` = Low。
     """
-    from endingdisk.daemon.ipc import current_user_sid
+    from endcap.daemon.ipc import current_user_sid
 
     sddl = sddl_of_security_attributes(current_user_sid())
     assert "S:(ML;;NW;;;LW)" in sddl, f"缺少 Low + no-write-up 的完整性标签：{sddl}"
@@ -217,7 +217,7 @@ def test_created_pipe_object_really_carries_the_label_and_user_ace():
     区分这两件事很要紧：本次事故里 DACL 一直是写对的，问题是另一层（标签）
     在 ACL 之前就把连接拒了，光看自己生成的字符串永远发现不了。
     """
-    from endingdisk.daemon.ipc import PipeClient, PipeServer, current_user_sid
+    from endcap.daemon.ipc import PipeClient, PipeServer, current_user_sid
 
     sid = current_user_sid()
     name = new_pipe_name()
@@ -298,7 +298,7 @@ def object_sddl(handle: int) -> str:
         sd, 1, info, ctypes.byref(text), ctypes.byref(length)
     )
     assert ok, "对象描述符转 SDDL 失败"
-    from endingdisk.daemon.ipc import _kernel32
+    from endcap.daemon.ipc import _kernel32
 
     kernel32 = _kernel32()
     try:
@@ -317,7 +317,7 @@ def test_pipe_falls_back_to_dacl_only_when_label_is_refused(monkeypatch):
     """
     import ctypes
 
-    from endingdisk.daemon.ipc import PipeServer, current_user_sid
+    from endcap.daemon.ipc import PipeServer, current_user_sid
 
     server = PipeServer(new_pipe_name(), allow_sids=(current_user_sid(),))
     attempts: list[bool] = []
@@ -339,7 +339,7 @@ def test_pipe_falls_back_to_dacl_only_when_label_is_refused(monkeypatch):
 
 def test_security_sddl_is_a_pure_function():
     """SDDL 构造是纯函数：没 SID 就返回空串（调用方退回默认 DACL，不该崩）。"""
-    from endingdisk.daemon.ipc import current_user_sid, security_sddl
+    from endcap.daemon.ipc import current_user_sid, security_sddl
 
     sid = current_user_sid()
     text = security_sddl((sid, ""))
@@ -353,7 +353,7 @@ def sddl_of_security_attributes(sid: str) -> str:
     import ctypes
     from ctypes import wintypes
 
-    from endingdisk.daemon.ipc import _kernel32, security_attributes
+    from endcap.daemon.ipc import _kernel32, security_attributes
 
     attributes = security_attributes((sid,))
     assert attributes is not None
@@ -384,7 +384,7 @@ def sddl_of_security_attributes(sid: str) -> str:
 
 def test_helper_command_carries_client_sid():
     """UAC 换账号提权时，helper 的令牌属于另一个账户，得靠这个参数放行。"""
-    from endingdisk.daemon.client import helper_command
+    from endcap.daemon.client import helper_command
 
     _, args = helper_command("Pipe", "tok", 1234, "S-1-5-21-1-2-3-1001")
     assert "--client-sid" in args and "S-1-5-21-1-2-3-1001" in args

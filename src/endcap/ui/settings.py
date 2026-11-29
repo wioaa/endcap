@@ -1,7 +1,7 @@
 """用户配置：JSON，不用 QSettings。
 
 QSettings 写注册表：看不见、拷不走、贴不进 issue。JSON 放在
-``%APPDATA%\\EndingDisk\\settings.json``，可用 ``ENDINGDISK_CONFIG`` 覆盖。
+``%APPDATA%\\Endcap\\settings.json``，可用 ``ENDCAP_CONFIG`` 覆盖。
 原子写 + 损坏备份：坏了要能查，不能静默重置。
 """
 
@@ -28,11 +28,11 @@ DEFAULTS: dict = {
 
 
 def config_path() -> Path:
-    override = os.environ.get("ENDINGDISK_CONFIG")
+    override = os.environ.get("ENDCAP_CONFIG")
     if override:
         return Path(override)
     base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(base) / "EndingDisk" / "settings.json"
+    return Path(base) / "Endcap" / "settings.json"
 
 
 def load() -> dict:

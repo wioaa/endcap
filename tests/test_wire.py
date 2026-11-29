@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from endingdisk.contract.models import (
+from endcap.contract.models import (
     Extent,
     FileInfo,
     FileRun,
@@ -18,7 +18,7 @@ from endingdisk.contract.models import (
     TierPlan,
     VolumeInfo,
 )
-from endingdisk.contract.wire import (
+from endcap.contract.wire import (
     AnalysisView,
     FrameDecoder,
     ProtocolError,

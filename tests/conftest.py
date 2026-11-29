@@ -25,7 +25,7 @@ os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
-    monkeypatch.setenv("ENDINGDISK_CONFIG", str(tmp_path / "settings.json"))
+    monkeypatch.setenv("ENDCAP_CONFIG", str(tmp_path / "settings.json"))
     return tmp_path / "settings.json"
 
 

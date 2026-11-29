@@ -1,4 +1,4 @@
-"""执行层入口：``EndingDisk-helper.exe --pipe <名> --token <串> --parent <PID>``。
+"""执行层入口：``Endcap-helper.exe --pipe <名> --token <串> --parent <PID>``。
 
 它没有界面，也不该有：所有交互都在用户态那个进程里。这里的职责只有
 「等连接 → 执行请求 → 退出」，以及把日志写到能查的地方。
@@ -51,7 +51,7 @@ class _Log:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="endingdisk-helper", add_help=True)
+    parser = argparse.ArgumentParser(prog="endcap-helper", add_help=True)
     parser.add_argument("--pipe", required=False, default="", help="命名管道名（不含 \\\\.\\pipe\\ 前缀）")
     parser.add_argument("--token", default="", help="一次性握手令牌")
     parser.add_argument("--parent", type=int, default=0, help="只接受这个 PID 的连接")
@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.version:
-        print(f"EndingDisk helper {__version__}")
+        print(f"Endcap helper {__version__}")
         return 0
     if not args.pipe:
         print("需要 --pipe", file=sys.stderr)
@@ -78,8 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         f"，调用方 SID {args.client_sid or '（同账户）'}"
     )
 
-    from endingdisk.daemon.server import IDLE_EXIT_S, HelperServer
-    from endingdisk.daemon.session import JobSession
+    from endcap.daemon.server import IDLE_EXIT_S, HelperServer
+    from endcap.daemon.session import JobSession
 
     # 用绝对导入而不是相对：打包后入口脚本会被改成顶层脚本，相对导入的父包
     # 可能还没初始化，`from .server` 会直接 ImportError。

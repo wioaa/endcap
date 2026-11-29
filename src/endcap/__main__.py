@@ -1,4 +1,4 @@
-"""``python -m endingdisk`` 入口。"""
+"""``python -m endcap`` 入口。"""
 
 from __future__ import annotations
 

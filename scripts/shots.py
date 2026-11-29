@@ -20,8 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from endingdisk.ui.main_window import MainWindow  # noqa: E402
-from endingdisk.ui.theme import DARK, apply_theme  # noqa: E402
+from endcap.ui.main_window import MainWindow  # noqa: E402
+from endcap.ui.theme import DARK, apply_theme  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "shots"
 

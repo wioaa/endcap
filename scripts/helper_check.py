@@ -6,7 +6,7 @@
   漏一个模块时，源码能跑、exe 起不来是最常见的事故。
 * ``--elevated`` —— 走 ``ShellExecuteW("runas")`` 真提权（会弹 UAC）。这是唯一
   能验证「提权执行层 + 标准用户界面」的路径，也就是管道 DACL 与完整性标签
-  真正生效的地方。跑完去看 ``dist/EndingDisk/helper.log``：里面应当有
+  真正生效的地方。跑完去看 ``dist/Endcap/helper.log``：里面应当有
   "管道安全描述符：…S:(ML;;NW;;;LW)"，且**没有**"没能设置完整性标签"。
 * ``--low`` —— 连之前把自己降到 Low 完整性。界面被低完整性启动器拉起时就是
   这一档，低对高写属于 write-up，历史上正是它让界面拿到 ``WinError 5``。
@@ -27,24 +27,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from endingdisk.daemon.client import (  # noqa: E402
+from endcap.daemon.client import (  # noqa: E402
     HelperClient,
     HelperError,
     current_user_sid,
     new_pipe_name,
 )
 
-DIST = Path(os.environ.get("ENDINGDISK_DIST") or ROOT / "dist")
-_GUI = DIST / "EndingDisk"
+DIST = Path(os.environ.get("ENDCAP_DIST") or ROOT / "dist")
+_GUI = DIST / "Endcap"
 # 只有一个 exe：执行层由它自己以 --helper 模式启动。
-HELPER = _GUI / "EndingDisk.exe"
+HELPER = _GUI / "Endcap.exe"
 
 
 def spawn_elevated(pipe: str, token: str) -> None:
     """按**打包产物**的方式起执行层：同一个 exe 加 ``--helper``，走 UAC。
 
     刻意不用 ``spawn_helper()``：它在非冻结进程里给的是 ``pythonw -m
-    endingdisk.daemon``（源码模式形态），套到 exe 上就是一条无效命令 —— exe 当成
+    endcap.daemon``（源码模式形态），套到 exe 上就是一条无效命令 —— exe 当成
     未知子命令静默退出，一条日志都没有。这个脚本要验的是**打包产物**，所以直接
     拼 ``--helper`` 参数。
     """

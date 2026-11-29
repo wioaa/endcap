@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from endingdisk.contract.models import (
+from endcap.contract.models import (
     Extent,
     FileInfo,
     FileRun,
@@ -16,8 +16,8 @@ from endingdisk.contract.models import (
     TierPlan,
     VolumeInfo,
 )
-from endingdisk.core.freemap import FreeSpace
-from endingdisk.core.planner import (
+from endcap.core.freemap import FreeSpace
+from endcap.core.planner import (
     BlockerSpan,
     PlanError,
     PlanParams,

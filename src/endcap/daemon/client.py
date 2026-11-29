@@ -48,7 +48,7 @@ class HelperError(Exception):
 
 def new_pipe_name() -> str:
     """管道名带 128 位随机数。猜不到 = 连不上，这是第一道门。"""
-    return f"EndingDisk-{secrets.token_hex(16)}"
+    return f"Endcap-{secrets.token_hex(16)}"
 
 
 def helper_command(
@@ -73,7 +73,7 @@ def helper_command(
     pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
     if os.path.exists(pythonw):
         exe = pythonw
-    return exe, f'-m endingdisk.daemon {args}'
+    return exe, f'-m endcap.daemon {args}'
 
 
 def helper_workdir(exe: str) -> str | None:
@@ -81,7 +81,7 @@ def helper_workdir(exe: str) -> str | None:
 
     打包后就是 exe 所在目录（它自己找得到 ``_internal``）。
 
-    源码模式下执行层是 ``pythonw -m endingdisk.daemon``：``-m`` 只把**当前目录**
+    源码模式下执行层是 ``pythonw -m endcap.daemon``：``-m`` 只把**当前目录**
     放进 ``sys.path``，所以工作目录必须是 ``src``，否则子进程 import 不到包、
     在没有控制台的情况下静默退出 —— 表现成「点了没反应 / 日志一条都没有」。
     """
