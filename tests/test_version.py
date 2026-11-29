@@ -18,6 +18,7 @@ def test_version_matches_pyproject():
 
 def test_version_is_display_form_not_pep440():
     # 1.0.0B 不是合法 PEP 440，所以字母只能待在自定义字段里。
+    # 三段数字不写死在这里 —— 升版本时不该顺手改断言（那等于把测试变成复读机）。
     assert REVISION.isalpha() and len(REVISION) == 1
-    assert __version__ == "1.0.0" + REVISION
+    assert __version__ == ".".join(str(p) for p in VERSION_TUPLE) + REVISION
     assert __version__.count(".") == 2

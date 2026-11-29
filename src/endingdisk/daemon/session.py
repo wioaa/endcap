@@ -18,10 +18,11 @@ import time
 from dataclasses import replace
 from typing import Any, Callable
 
-from ..contract.models import Extent, Tier
+from ..contract.models import Extent, FindRules, Tier
 from ..contract.wire import (
     AnalysisView,
     pack_analysis,
+    pack_candidate,
     pack_file,
     pack_plan,
     pack_progress,
@@ -31,6 +32,7 @@ from ..core.analyzer import Analysis, AnalysisError, Analyzer, estimate_seconds
 from ..core.bitmap import free_runs, occupancy_buckets
 from ..core.executor import ExecutionReport, Executor
 from ..core.fileprobe import FileProbeError, probe_file_with_volume
+from ..core.finder import find_candidates
 from ..core.planner import PlanError, PlanParams, choose_attempt, make_plan
 from ..core.volumes import enumerate_volumes, probe_volume
 from ..core.win32 import Win32Error, is_admin
@@ -61,11 +63,13 @@ class JobSession:
         bitmap_reader=None,
         probe=None,
         executor_factory=None,
+        finder=None,
         scan_time_limit: float = 120.0,
     ) -> None:
         self._read_bitmap = bitmap_reader
         self._probe = probe or probe_file_with_volume
         self._executor_factory = executor_factory
+        self._find = finder or find_candidates
         self._scan_time_limit = scan_time_limit
 
         self._bitmap_cache: tuple[str, object] | None = None
@@ -193,6 +197,60 @@ class JobSession:
             raise RequestError(message, code="probe_failed") from exc
         # 只读探测，不动会话里的卷状态：盘还没扫过时，会话不该假装有地图。
         return {"file": pack_file(file), "volume": pack_volume(volume)}
+
+    # -- 自动找候选 -------------------------------------------------------
+
+    def _op_find(self, payload: dict[str, Any], emit: Emit) -> dict[str, Any]:
+        """按规则全盘找"适合钉到卷尾"的文件，返回排名后的候选。
+
+        规则由界面传（三档预设 + 可微调），这里只做范围钳制 —— 界面传 0 或负数
+        不该让执行层去扫把整块盘都算成尾区。
+        """
+        mount = str(payload.get("mount") or "")
+        if not mount:
+            raise RequestError("没有指定盘符", code="bad_request")
+        volume = self._volume
+        if volume is None or volume.mount_point != mount:
+            volume = probe_volume(mount)
+            if volume is None:
+                raise RequestError(f"{mount} 不是可整理的本地盘", code="no_volume")
+
+        rules = FindRules(
+            min_size_bytes=max(0, int(payload.get("min_size_bytes") or 0)),
+            tail_percent=min(100.0, max(0.5, float(payload.get("tail_percent") or 12.5))),
+            max_candidates=min(200, max(1, int(payload.get("max_candidates") or 40))),
+        )
+        self._cancel = False
+        started = time.monotonic()
+        emit({"event": "stage", "text": "正在遍历目录，按大小筛候选文件"})
+        try:
+            result = self._find(
+                volume,
+                rules,
+                on_progress=lambda seen, text: emit(
+                    {"event": "scan", "seen": seen, "text": text}
+                ),
+                should_cancel=lambda: self._cancel,
+                time_limit_s=self._scan_time_limit,
+            )
+        except OSError as exc:
+            message = getattr(exc, "message", str(exc))
+            raise RequestError(f"扫描失败：{message}", code="find_failed") from exc
+        emit({"event": "stage", "text": "候选已排序"})
+        return {
+            "candidates": [pack_candidate(c) for c in result.candidates],
+            "files_seen": result.files_seen,
+            "big_files": result.big_files,
+            "tail_clusters": result.tail_clusters,
+            "elapsed_s": round(time.monotonic() - started, 2),
+            "complete": result.complete,
+            "note": result.note,
+            "rules": {
+                "min_size_bytes": rules.min_size_bytes,
+                "tail_percent": rules.tail_percent,
+            },
+            "volume": pack_volume(volume),
+        }
 
     # -- 分析 -------------------------------------------------------------
 

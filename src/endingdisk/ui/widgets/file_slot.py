@@ -29,6 +29,7 @@ __all__ = ["FileSlot"]
 
 class FileSlot(QWidget):
     browseRequested = Signal()
+    findRequested = Signal()
     cleared = Signal()
     dropped = Signal(str)
 
@@ -57,6 +58,12 @@ class FileSlot(QWidget):
         text_box.addWidget(self.title)
         text_box.addWidget(self.detail)
         layout.addLayout(text_box, 1)
+
+        self.find_btn = QPushButton("自动找…")
+        self.find_btn.setToolTip("按规则在整盘找适合钉到卷尾的文件")
+        self.find_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.find_btn.clicked.connect(self.findRequested.emit)
+        layout.addWidget(self.find_btn)
 
         self.browse_btn = QPushButton("浏览…")
         self.browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)

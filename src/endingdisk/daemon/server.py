@@ -51,7 +51,7 @@ CONNECT_EXIT_S = 120.0
 EVT_WAIT_S = 20.0
 
 #: 这些操作可能跑几分钟，必须放到工作线程，好让「停止」能被读到。
-_LONG_OPS = {"scan", "analyze", "tier", "apply"}
+_LONG_OPS = {"scan", "find", "analyze", "tier", "apply"}
 
 
 def events_name(pipe_name: str) -> str:

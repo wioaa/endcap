@@ -19,6 +19,7 @@ from typing import Callable
 from ..contract.models import Extent, FileInfo, FileRun, VolumeInfo
 from .planner import BlockerSpan
 from .safety import is_protected
+from .walk import iter_files
 from .win32 import close_handle, open_file, query_retrieval_pointers
 
 __all__ = ["ScanResult", "scan_blockers"]
@@ -59,8 +60,7 @@ def scan_blockers(
     complete = True
     note = ""
 
-    stack = [volume.mount_point]
-    while stack:
+    for path, _size, attributes in iter_files(volume.mount_point):
         if should_cancel is not None and should_cancel():
             complete = False
             note = "扫描被取消"
@@ -69,50 +69,20 @@ def scan_blockers(
             complete = False
             note = f"超过 {time_limit_s:.0f} 秒，只扫到一部分目录"
             break
-        current = stack.pop()
-        try:
-            entries = list(os.scandir(current))
-        except OSError:
-            continue
-        for entry in entries:
-            try:
-                if entry.is_dir(follow_symlinks=False):
-                    attrs = entry.stat(follow_symlinks=False).st_file_attributes
-                    if attrs & 0x400:  # 重解析点：跳过，避免目录环
-                        continue
-                    name = entry.name.lower()
-                    if name in ("$recycle.bin", "system volume information"):
-                        continue
-                    stack.append(entry.path)
-                    continue
-                if not entry.is_file(follow_symlinks=False):
-                    continue
-            except OSError:
-                continue
 
-            seen += 1
-            if seen % 512 == 0 and time.monotonic() - started > time_limit_s:
-                complete = False
-                note = f"超过 {time_limit_s:.0f} 秒，只扫到一部分目录"
-                stack.clear()
-                break
-            if on_progress is not None and seen % 2000 == 0:
-                on_progress(seen, entry.path)
-            path = entry.path
-            if os.path.normcase(os.path.abspath(path)) in excluded:
-                continue
-            hits = _pieces_in_window(path, window)
-            if not hits:
-                continue
-            try:
-                attributes = entry.stat(follow_symlinks=False).st_file_attributes
-            except OSError:
-                attributes = 0
-            blocked, _why = is_protected(path, attributes)
-            if blocked:
-                protected.add(path)
-                continue
-            pieces.setdefault(path, []).extend(hits)
+        seen += 1
+        if on_progress is not None and seen % 2000 == 0:
+            on_progress(seen, path)
+        if os.path.normcase(os.path.abspath(path)) in excluded:
+            continue
+        hits = _pieces_in_window(path, window)
+        if not hits:
+            continue
+        blocked, _why = is_protected(path, attributes)
+        if blocked:
+            protected.add(path)
+            continue
+        pieces.setdefault(path, []).extend(hits)
 
     spans = tuple(
         BlockerSpan(path=path, runs=tuple(sorted(runs, key=lambda r: r.vcn)))

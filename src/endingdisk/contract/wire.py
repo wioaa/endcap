@@ -33,6 +33,7 @@ __all__ = [
     "decode_frame",
     "encode_frame",
     "pack_analysis",
+    "pack_candidate",
     "pack_extents",
     "pack_file",
     "pack_plan",
@@ -40,6 +41,7 @@ __all__ = [
     "pack_tierplan",
     "pack_volume",
     "unpack_analysis",
+    "unpack_candidate",
     "unpack_extents",
     "unpack_file",
     "unpack_plan",
@@ -401,4 +403,26 @@ def unpack_analysis(raw: dict[str, Any]) -> AnalysisView:
         note=str(raw.get("note", "")),
         elapsed_s=float(raw.get("elapsed_s", 0.0)),
         blocker_extents=unpack_extents(raw.get("blocker_extents", ())),
+    )
+
+
+def pack_candidate(candidate) -> dict[str, Any]:
+    return {
+        "path": candidate.path,
+        "size_bytes": candidate.size_bytes,
+        "runs": candidate.runs,
+        "distance_clusters": candidate.distance_clusters,
+        "score": candidate.score,
+    }
+
+
+def unpack_candidate(raw: dict[str, Any]):
+    from .models import Candidate
+
+    return Candidate(
+        path=str(raw["path"]),
+        size_bytes=int(raw["size_bytes"]),
+        runs=int(raw.get("runs", 0)),
+        distance_clusters=int(raw.get("distance_clusters", 0)),
+        score=float(raw.get("score", 0.0)),
     )

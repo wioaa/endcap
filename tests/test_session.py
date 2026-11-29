@@ -259,3 +259,80 @@ def test_demo_reports_single_run_after_applying():
     )
     assert again.file.run_count == 1
     assert again.plan is not None and not again.plan.ops
+
+
+# --------------------------------------------------------------------------
+# 自动找候选
+# --------------------------------------------------------------------------
+
+
+def test_find_returns_ranked_candidates_and_rules_echo():
+    """``find`` 只做转手：规则钳制 + 打包 + 元信息，排名由 finder 给。"""
+    from endingdisk.contract.models import Candidate
+    from endingdisk.contract.wire import unpack_candidate
+    from endingdisk.core.finder import FindResult
+
+    seen_rules = {}
+    events: list[dict] = []
+
+    def fake_find(vol, rules, *, on_progress=None, should_cancel=None, time_limit_s=0):
+        seen_rules["rules"] = rules
+        if on_progress:
+            on_progress(120, "扫到一半")
+        return FindResult(
+            candidates=(
+                Candidate("D:/data/a.bin", 8 * CLUSTER, 3, 0, 8.0),
+                Candidate("D:/data/b.bin", 4 * CLUSTER, 1, 40, 0.5),
+            ),
+            files_seen=900,
+            big_files=2,
+            tail_clusters=2500,
+            elapsed_s=1.5,
+            complete=True,
+        )
+
+    session = JobSession(finder=fake_find, scan_time_limit=30)
+    data = session.call(
+        "find",
+        {"mount": "D:/", "min_size_bytes": 1024, "tail_percent": 12.5},
+        events.append,
+    )
+    assert seen_rules["rules"].min_size_bytes == 1024
+    assert seen_rules["rules"].tail_percent == 12.5
+    assert [unpack_candidate(c).path for c in data["candidates"]] == [
+        "D:/data/a.bin",
+        "D:/data/b.bin",
+    ]
+    assert data["files_seen"] == 900 and data["big_files"] == 2
+    assert data["complete"] is True
+    assert any(e.get("event") == "scan" for e in events)
+
+
+def test_find_clamps_absurd_rules():
+    """界面传 0 / 负数 / 超大值都要被钳到能跑的范围内，不能让执行层去扫整块盘。"""
+    from endingdisk.core.finder import FindResult
+
+    seen = {}
+    events: list[dict] = []
+
+    def fake_find(vol, rules, **kwargs):
+        seen["rules"] = rules
+        return FindResult((), 0, 0, 0, 0.0, True)
+
+    session = JobSession(finder=fake_find)
+    session.call("find", {"mount": "D:/", "min_size_bytes": -5, "tail_percent": 0}, events.append)
+    assert seen["rules"].min_size_bytes == 0
+    assert seen["rules"].tail_percent >= 0.5
+
+    session.call(
+        "find", {"mount": "D:/", "tail_percent": 500, "max_candidates": 9999}, events.append
+    )
+    assert seen["rules"].tail_percent == 100.0
+    assert seen["rules"].max_candidates == 200
+
+
+def test_find_without_mount_is_rejected():
+    session = JobSession(finder=lambda *a, **k: None)
+    with pytest.raises(RequestError) as info:
+        session.call("find", {}, lambda event: None)
+    assert info.value.code == "bad_request"

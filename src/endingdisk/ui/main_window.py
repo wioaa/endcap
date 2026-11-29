@@ -22,6 +22,7 @@ import threading
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QDialog,
     QButtonGroup,
     QFileDialog,
     QHBoxLayout,
@@ -34,8 +35,15 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, __version__
-from ..contract.models import Extent, FileInfo, FileRun, Tier, VolumeInfo
-from ..contract.wire import AnalysisView, unpack_analysis, unpack_file, unpack_volume
+from ..contract.models import Extent, FileInfo, FileRun, FindRules, Tier, VolumeInfo
+from ..contract.wire import (
+    AnalysisView,
+    unpack_analysis,
+    unpack_candidate,
+    unpack_file,
+    unpack_volume,
+)
+from ..core.finder import PRESETS
 from ..core.volumes import enumerate_volumes
 from ..core.win32 import is_admin
 from ..daemon.client import HelperClient, HelperError, new_pipe_name, spawn_helper
@@ -47,6 +55,7 @@ from .widgets.cards import Pill
 from .widgets.disk_map import DiskMap
 from .widgets.drive_strip import DriveStrip
 from .widgets.file_slot import FileSlot
+from .widgets.finder_dialog import FinderDialog
 from .widgets.plan_preview import PlanPreview
 from .widgets.tier_choice import TierChoice
 from .session import DemoSession, LocalSession, RemoteSession
@@ -87,6 +96,8 @@ class MainWindow(QMainWindow):
         self._requested = Tier.AUTO
         self._mode = "whole"
 
+        #: 自动找选完候选之后，探测完立刻开分析（省掉一次点击）。
+        self._auto_analyze = False
         self._file_extents: tuple[Extent, ...] = ()
         self._plan_extents: tuple[Extent, ...] = ()
         self._freed_extents: tuple[Extent, ...] = ()
@@ -245,6 +256,7 @@ class MainWindow(QMainWindow):
     def _wire_shortcuts(self) -> None:
         self.drives.picked.connect(self._on_drive_picked)
         self.file_slot.dropped.connect(self._on_file_dropped)
+        self.file_slot.findRequested.connect(self._open_finder)
         self.file_slot.cleared.connect(self._on_file_cleared)
         self.tiers.picked.connect(self._on_tier_picked)
         self.action_bar.primaryClicked.connect(self._on_primary)
@@ -317,6 +329,7 @@ class MainWindow(QMainWindow):
 
     def _on_failed(self, message: str, code: str, needs_admin: bool) -> None:
         self._busy = False
+        self._auto_analyze = False
         self._running = False
         #: 演示脚本会把它设为 True：截图/无头验收没人点确认框。
         self._auto_confirm = False
@@ -390,6 +403,93 @@ class MainWindow(QMainWindow):
             self._scan_disk(mount_point)
         self._refresh_primary()
 
+    # ------------------------------------------------------------------
+    # 自动找候选
+    # ------------------------------------------------------------------
+
+    def _finder_rules(self) -> FindRules:
+        """上次用的规则。存的是两个数，不存档位名 —— 微调过的值要能复原。"""
+        base = PRESETS["normal"]
+        try:
+            min_gib = float(self._settings.get("find_min_gib") or base.min_size_bytes / 1024**3)
+            tail = float(self._settings.get("find_tail_percent") or base.tail_percent)
+            return FindRules(min_size_bytes=int(min_gib * 1024**3), tail_percent=tail)
+        except (TypeError, ValueError):
+            return base
+
+    def _save_finder_rules(self, rules: FindRules) -> None:
+        self._settings["find_min_gib"] = round(rules.min_size_bytes / 1024**3, 3)
+        self._settings["find_tail_percent"] = rules.tail_percent
+        save_settings(self._settings)
+
+    def _open_finder(self) -> None:
+        if self._demo:
+            self._on_file_dropped(self._demo_path())
+            return
+        mount = self.drives.current()
+        if not mount:
+            self.action_bar.set_status("先在上面选一块盘", tone="warn")
+            return
+        volume = self._volume
+        if volume is not None and volume.mount_point != mount:
+            volume = None
+        dialog = FinderDialog(self._p, volume, self._finder_rules(), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        rules = dialog.rules()
+        self._save_finder_rules(rules)
+        self.action_bar.set_status(
+            "正在整盘找候选文件…",
+            tone="dim",
+            detail="先按大小筛，再对通过的文件查簇映射",
+        )
+        self._start_call(
+            "find",
+            {
+                "mount": mount,
+                "min_size_bytes": rules.min_size_bytes,
+                "tail_percent": rules.tail_percent,
+            },
+            on_done=self._on_found,
+        )
+
+    def _on_found(self, op: str, data: dict) -> None:
+        candidates = [unpack_candidate(raw) for raw in data.get("candidates", ())]
+        if not candidates:
+            note = str(data.get("note") or "")
+            self.action_bar.set_status(
+                "按当前规则没找到候选",
+                tone="warn",
+                detail=note or "试试调小「最小文件大小」，或调大「距卷尾比例」",
+            )
+            if not self._auto_confirm:
+                QMessageBox.information(
+                    self,
+                    "没有候选文件",
+                    "按当前规则没找到合适的文件。\n\n"
+                    "· 调小「最小文件大小」，或调大「距卷尾比例」再试\n"
+                    "· 也可以直接点「浏览…」手动选一个文件",
+                )
+            return
+
+        best = candidates[0]
+        volume = unpack_volume(data["volume"])
+        detail = (
+            f"{fmt_bytes(best.size_bytes)} · {best.runs} 段 · "
+            f"距卷尾 {fmt_bytes(best.distance_bytes(volume.cluster_size))} · "
+            f"共 {len(candidates)} 个候选 / 扫了 {int(data.get('files_seen') or 0):,} 个文件"
+        )
+        if not data.get("complete", True):
+            detail += f"（{data.get('note') or '扫描不完整'}）"
+        self.action_bar.set_status(
+            f"自动选中：{os.path.basename(best.path)}", tone="text", detail=detail
+        )
+        if self._file is not None and self._file.path == best.path:
+            self._analyze()
+            return
+        self._auto_analyze = True
+        self._on_file_dropped(best.path)
+
     def _pick_file(self) -> None:
         if self._demo:
             self._on_file_dropped(self._demo_path())
@@ -446,6 +546,9 @@ class MainWindow(QMainWindow):
             detail="点「分析」计算落点（需要管理员权限读取卷位图）",
         )
         self._refresh_primary()
+        if self._auto_analyze:
+            self._auto_analyze = False
+            self._analyze()
 
     def _on_file_cleared(self) -> None:
         self._file = None
@@ -756,7 +859,7 @@ class MainWindow(QMainWindow):
             self.action_bar.set_status(str(event.get("text", "")), tone="dim")
         elif kind == "scan":
             self.action_bar.set_status(
-                "正在扫描卷尾挡路文件…",
+                "正在扫描卷上的文件…",
                 tone="dim",
                 detail=f"已看 {int(event.get('seen', 0)):,} 个文件",
             )

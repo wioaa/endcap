@@ -20,6 +20,9 @@ DEFAULTS: dict = {
     "tier": "auto",
     "auto": True,
     "max_segments": 4,
+    # 自动找候选的规则（最小大小 GiB / 距卷尾百分比），默认等于「标准」档。
+    "find_min_gib": 1.0,
+    "find_tail_percent": 12.5,
     "geometry": [1420, 980],
 }
 

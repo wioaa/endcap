@@ -17,7 +17,9 @@ from enum import Enum
 from typing import Any, Iterable, Sequence
 
 __all__ = [
+    "Candidate",
     "Extent",
+    "FindRules",
     "FileRun",
     "FileInfo",
     "MoveOp",
@@ -486,3 +488,43 @@ class Progress:
         if self.total_clusters <= 0:
             return 0.0
         return min(1.0, self.done_clusters / self.total_clusters)
+
+
+# --------------------------------------------------------------------------
+# 自动找候选
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class FindRules:
+    """「自动找」的规则。三档预设见 ``core/finder.py``。
+
+    ``tail_percent`` 用**占卷容量的百分比**，不用绝对字节：同一套数字在 256 GiB
+    和 7 TiB 的盘上都说得通，也不会因为换一块盘就要重调。
+    """
+
+    min_size_bytes: int
+    tail_percent: float
+    max_candidates: int = 40
+
+    def __post_init__(self) -> None:
+        if self.min_size_bytes < 0:
+            raise ValueError("最小文件大小不能为负")
+        if not 0 < self.tail_percent <= 100:
+            raise ValueError(f"距卷尾比例必须在 (0, 100] 内：{self.tail_percent}")
+        if self.max_candidates < 1:
+            raise ValueError("候选数量上限至少为 1")
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """一个候选文件：够大、而且最后一段已经落在尾区里。"""
+
+    path: str
+    size_bytes: int
+    runs: int
+    distance_clusters: int
+    score: float
+
+    def distance_bytes(self, cluster_size: int) -> int:
+        return self.distance_clusters * cluster_size
