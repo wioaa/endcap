@@ -11,7 +11,7 @@ __all__ = ["__version__", "VERSION_TUPLE", "APP_NAME", "TAGLINE"]
 #: 三段版本号。字母在 pyproject 的 ``[tool.endcap].revision`` 里，
 #: 冻结产物读不到 toml，所以这里也存一份；``tests/test_version.py`` 盯着两者一致。
 VERSION_TUPLE = (1, 1, 0)
-REVISION = "B"
+REVISION = "C"
 
 __version__ = ".".join(str(p) for p in VERSION_TUPLE) + REVISION
 

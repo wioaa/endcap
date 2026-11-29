@@ -23,6 +23,10 @@ DEFAULTS: dict = {
     # 自动找候选的规则（最小大小 GiB / 距卷尾百分比），默认等于「标准」档。
     "find_min_gib": 1.0,
     "find_tail_percent": 12.5,
+    # 尾区过滤默认关闭：空闲空间大的卷上，卷尾往往一个够大的文件都没有，
+    # 当成硬门槛会让「自动找」永远返回空结果。
+    "find_tail_filter": False,
+    "find_sort": "score",
     "geometry": [1420, 980],
 }
 

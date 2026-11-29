@@ -501,11 +501,19 @@ class FindRules:
 
     ``tail_percent`` 用**占卷容量的百分比**，不用绝对字节：同一套数字在 256 GiB
     和 7 TiB 的盘上都说得通，也不会因为换一块盘就要重调。
+
+    ``tail_filter`` 决定这个百分比是**硬门槛**还是**排序因素**：
+
+    * ``False``（默认）—— 任何够大的文件都是候选，离卷尾多远只影响排名。
+      空闲空间很大的卷上（比如 C: 空闲 47%）卷尾往往根本没有文件，
+      当成硬门槛会一个候选都筛不出来；
+    * ``True`` —— 只留最后一段已经落在尾区里的文件，用于「只要贴着尾的」。
     """
 
     min_size_bytes: int
-    tail_percent: float
+    tail_percent: float = 12.5
     max_candidates: int = 40
+    tail_filter: bool = False
 
     def __post_init__(self) -> None:
         if self.min_size_bytes < 0:

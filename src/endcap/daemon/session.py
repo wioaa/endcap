@@ -32,7 +32,7 @@ from ..core.analyzer import Analysis, AnalysisError, Analyzer, estimate_seconds
 from ..core.bitmap import free_runs, occupancy_buckets
 from ..core.executor import ExecutionReport, Executor
 from ..core.fileprobe import FileProbeError, probe_file_with_volume
-from ..core.finder import find_candidates
+from ..core.finder import UnsupportedVolume, find_candidates
 from ..core.planner import PlanError, PlanParams, choose_attempt, make_plan
 from ..core.volumes import enumerate_volumes, probe_volume
 from ..core.win32 import Win32Error, is_admin
@@ -219,10 +219,20 @@ class JobSession:
             min_size_bytes=max(0, int(payload.get("min_size_bytes") or 0)),
             tail_percent=min(100.0, max(0.5, float(payload.get("tail_percent") or 12.5))),
             max_candidates=min(200, max(1, int(payload.get("max_candidates") or 40))),
+            tail_filter=bool(payload.get("tail_filter")),
         )
         self._cancel = False
         started = time.monotonic()
-        emit({"event": "stage", "text": "正在遍历目录，按大小筛候选文件"})
+        emit(
+            {
+                "event": "stage",
+                "text": (
+                    "正在遍历目录，只看卷尾附近的文件"
+                    if rules.tail_filter
+                    else "正在遍历目录，按大小筛候选文件"
+                ),
+            }
+        )
         try:
             result = self._find(
                 volume,
@@ -233,6 +243,9 @@ class JobSession:
                 should_cancel=lambda: self._cancel,
                 time_limit_s=self._scan_time_limit,
             )
+        except UnsupportedVolume as exc:
+            # 卷不支持查询簇映射：这是「这块盘干不了」，不是「没找到」。
+            raise RequestError(str(exc), code="unsupported_volume") from exc
         except OSError as exc:
             message = getattr(exc, "message", str(exc))
             raise RequestError(f"扫描失败：{message}", code="find_failed") from exc
@@ -245,9 +258,12 @@ class JobSession:
             "elapsed_s": round(time.monotonic() - started, 2),
             "complete": result.complete,
             "note": result.note,
+            "unreadable": result.unreadable,
+            "tail_filtered": result.tail_filtered,
             "rules": {
                 "min_size_bytes": rules.min_size_bytes,
                 "tail_percent": rules.tail_percent,
+                "tail_filter": rules.tail_filter,
             },
             "volume": pack_volume(volume),
         }

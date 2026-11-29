@@ -336,3 +336,42 @@ def test_find_without_mount_is_rejected():
     with pytest.raises(RequestError) as info:
         session.call("find", {}, lambda event: None)
     assert info.value.code == "bad_request"
+
+
+def test_find_passes_tail_filter_and_echoes_it():
+    """尾区过滤是独立开关：界面开 / 关必须原样传到 finder，并回显在规则里。"""
+    from endcap.core.finder import FindResult
+
+    seen: dict[str, object] = {}
+
+    def fake_find(vol, rules, **kwargs):
+        seen["rules"] = rules
+        return FindResult((), 0, 0, 0, 0.0, True)
+
+    session = JobSession(finder=fake_find)
+    data = session.call(
+        "find",
+        {"mount": "D:/", "min_size_bytes": 1024, "tail_percent": 12.5, "tail_filter": True},
+        lambda event: None,
+    )
+    rules = seen["rules"]
+    assert rules.tail_filter is True
+    assert data["rules"]["tail_filter"] is True
+    assert data["tail_filtered"] is False, "FindResult 没给就是没过滤"
+
+    session.call("find", {"mount": "D:/", "tail_filter": False}, lambda event: None)
+    assert seen["rules"].tail_filter is False
+
+
+def test_find_maps_unsupported_volume_to_its_own_code():
+    """卷不支持查询簇映射 ≠ 没找到候选：要给界面一个能解释的错误码。"""
+    from endcap.core.finder import UnsupportedVolume
+
+    def boom(*args, **kwargs):
+        raise UnsupportedVolume("D: 的文件系统不支持查询文件簇布局（WinError 1）")
+
+    session = JobSession(finder=boom)
+    with pytest.raises(RequestError) as info:
+        session.call("find", {"mount": "D:/"}, lambda event: None)
+    assert info.value.code == "unsupported_volume"
+    assert "不支持" in str(info.value)

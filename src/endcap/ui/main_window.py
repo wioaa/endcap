@@ -43,7 +43,7 @@ from ..contract.wire import (
     unpack_file,
     unpack_volume,
 )
-from ..core.finder import PRESETS
+from ..core.finder import PRESETS, order_candidates
 from ..core.volumes import enumerate_volumes
 from ..core.win32 import is_admin
 from ..daemon.client import HelperClient, HelperError, new_pipe_name, spawn_helper
@@ -57,6 +57,7 @@ from .widgets.drive_strip import DriveStrip
 from .widgets.file_slot import FileSlot
 from .widgets.finder_dialog import FinderDialog
 from .widgets.plan_preview import PlanPreview
+from .widgets.queue_dialog import QueueDialog
 from .widgets.tier_choice import TierChoice
 from .session import DemoSession, LocalSession, RemoteSession
 from .workers import CallWorker
@@ -98,6 +99,19 @@ class MainWindow(QMainWindow):
 
         #: 自动找选完候选之后，探测完立刻开分析（省掉一次点击）。
         self._auto_analyze = False
+        #: 队列：把候选一个接一个跑完（每个都是 分析 → 搬运）。
+        self._queue: list[str] = []
+        self._queue_total = 0
+        self._queue_pos = 0
+        self._queue_ok = 0
+        self._queue_skipped: list[tuple[str, str]] = []
+        self._queue_active = False
+        #: 当前这一项分析完之后要做什么：``("move", "")`` / ``("skip", 原因)``。
+        #: 由 worker 的 finished 统一执行 —— 在 done 槽里直接开下一个会把
+        #: 只有一格的重试槽挤掉。
+        self._queue_step: tuple[str, str] | None = None
+        self._queue_abort = False
+        self._queue_wait_scan = False
         self._file_extents: tuple[Extent, ...] = ()
         self._plan_extents: tuple[Extent, ...] = ()
         self._freed_extents: tuple[Extent, ...] = ()
@@ -326,13 +340,30 @@ class MainWindow(QMainWindow):
         queued, self._queued = self._queued, None
         if queued is not None:
             self._start_call(queued[0], queued[1], on_done=queued[2])
+            return
+        # 队列：上一个调用彻底收尾了（_busy 已归位），现在才安全地开下一步。
+        step, self._queue_step = self._queue_step, None
+        if self._queue_active and step is not None:
+            kind, reason = step
+            if kind == "move":
+                self._start_move()
+            elif kind == "skip":
+                self._queue_advance(reason)
+            else:
+                self._queue_advance()
 
     def _on_failed(self, message: str, code: str, needs_admin: bool) -> None:
+        fatal = needs_admin or code in (
+            "internal",
+            "bitmap_failed",
+            "helper",
+            "elevation_denied",
+            "unsupported_volume",
+            "not_connected",
+        )
         self._busy = False
         self._auto_analyze = False
         self._running = False
-        #: 演示脚本会把它设为 True：截图/无头验收没人点确认框。
-        self._auto_confirm = False
         self.action_bar.set_running(False)
         hint = ""
         if code == "elevation_denied":
@@ -343,7 +374,18 @@ class MainWindow(QMainWindow):
                 "另一个管理员账户；换成用当前账户授权再试一次。执行层日志"
                 "（helper.log）里有它实际应用的管道权限。"
             )
+        elif code == "unsupported_volume":
+            hint = "这卷的文件系统不支持查询簇布局，换一块 NTFS 盘再试。"
         self.action_bar.set_status(message, tone="danger", detail=hint)
+        if self._queue_active:
+            # 队列里不为单个文件弹窗：记下原因继续，除非是执行层本身出问题。
+            if fatal:
+                self._queue_abort = True
+                self._queue_step = ("next", "")
+                self._queue_skipped.append(("（队列中止）", message))
+            else:
+                self._queue_step = ("next", message)
+            return
         if needs_admin or code in ("internal", "bitmap_failed", "helper"):
             QMessageBox.warning(self, "执行层没能完成", message)
 
@@ -413,13 +455,18 @@ class MainWindow(QMainWindow):
         try:
             min_gib = float(self._settings.get("find_min_gib") or base.min_size_bytes / 1024**3)
             tail = float(self._settings.get("find_tail_percent") or base.tail_percent)
-            return FindRules(min_size_bytes=int(min_gib * 1024**3), tail_percent=tail)
+            return FindRules(
+                min_size_bytes=int(min_gib * 1024**3),
+                tail_percent=tail,
+                tail_filter=bool(self._settings.get("find_tail_filter")),
+            )
         except (TypeError, ValueError):
             return base
 
     def _save_finder_rules(self, rules: FindRules) -> None:
         self._settings["find_min_gib"] = round(rules.min_size_bytes / 1024**3, 3)
         self._settings["find_tail_percent"] = rules.tail_percent
+        self._settings["find_tail_filter"] = bool(rules.tail_filter)
         save_settings(self._settings)
 
     def _open_finder(self) -> None:
@@ -433,7 +480,13 @@ class MainWindow(QMainWindow):
         volume = self._volume
         if volume is not None and volume.mount_point != mount:
             volume = None
-        dialog = FinderDialog(self._p, volume, self._finder_rules(), self)
+        dialog = FinderDialog(
+            self._p,
+            volume,
+            self._finder_rules(),
+            self,
+            str(self._settings.get("find_sort") or "score"),
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         rules = dialog.rules()
@@ -449,46 +502,176 @@ class MainWindow(QMainWindow):
                 "mount": mount,
                 "min_size_bytes": rules.min_size_bytes,
                 "tail_percent": rules.tail_percent,
+                "tail_filter": rules.tail_filter,
             },
             on_done=self._on_found,
         )
 
     def _on_found(self, op: str, data: dict) -> None:
         candidates = [unpack_candidate(raw) for raw in data.get("candidates", ())]
+        volume = unpack_volume(data["volume"])
+        seen = int(data.get("files_seen") or 0)
+        big = int(data.get("big_files") or 0)
         if not candidates:
-            note = str(data.get("note") or "")
-            self.action_bar.set_status(
-                "按当前规则没找到候选",
-                tone="warn",
-                detail=note or "试试调小「最小文件大小」，或调大「距卷尾比例」",
-            )
-            if not self._auto_confirm:
-                QMessageBox.information(
-                    self,
-                    "没有候选文件",
-                    "按当前规则没找到合适的文件。\n\n"
-                    "· 调小「最小文件大小」，或调大「距卷尾比例」再试\n"
-                    "· 也可以直接点「浏览…」手动选一个文件",
-                )
+            self._report_no_candidates(data, seen, big)
             return
 
-        best = candidates[0]
-        volume = unpack_volume(data["volume"])
-        detail = (
-            f"{fmt_bytes(best.size_bytes)} · {best.runs} 段 · "
-            f"距卷尾 {fmt_bytes(best.distance_bytes(volume.cluster_size))} · "
-            f"共 {len(candidates)} 个候选 / 扫了 {int(data.get('files_seen') or 0):,} 个文件"
-        )
-        if not data.get("complete", True):
-            detail += f"（{data.get('note') or '扫描不完整'}）"
-        self.action_bar.set_status(
-            f"自动选中：{os.path.basename(best.path)}", tone="text", detail=detail
-        )
-        if self._file is not None and self._file.path == best.path:
-            self._analyze()
+        sort = str(self._settings.get("find_sort") or "score")
+        summary = self._found_summary(data, seen, big)
+        if self._auto_confirm:
+            # 无头验收 / 截图：没人点确认框，直接全选。
+            paths = [c.path for c in order_candidates(tuple(candidates), sort)]
+        else:
+            dialog = QueueDialog(self._p, candidates, volume, sort, self, summary)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                self.action_bar.set_status("已取消", tone="dim")
+                return
+            sort = dialog.sort_key()
+            self._settings["find_sort"] = sort
+            save_settings(self._settings)
+            paths = dialog.selected()
+        if not paths:
+            self.action_bar.set_status("没有选中任何文件", tone="warn")
             return
-        self._auto_analyze = True
-        self._on_file_dropped(best.path)
+        self._start_queue(paths, volume.mount_point)
+
+    def _report_no_candidates(self, data: dict, seen: int, big: int) -> None:
+        """0 个候选必须能解释清楚 —— 绝大多数时候是规则把范围掐死了。"""
+        lines = [f"扫了 {seen:,} 个文件，够大的只有 {big} 个。"]
+        unreadable = int(data.get("unreadable") or 0)
+        if unreadable:
+            lines.append(f"其中 {unreadable} 个读不到簇布局（被别的进程占着）。")
+        if data.get("tail_filtered"):
+            lines.append(
+                "「只看卷尾附近」是开着的，而这卷的尾区里没有够大的文件 —— 把它关掉再试。"
+            )
+        else:
+            lines.append("调小「最小文件大小」再试。")
+        note = str(data.get("note") or "")
+        self.action_bar.set_status(
+            "按当前规则没找到候选", tone="warn", detail=note or "；".join(lines)
+        )
+        if not self._auto_confirm:
+            QMessageBox.information(self, "没有候选文件", "\n".join(lines))
+
+    def _found_summary(self, data: dict, seen: int, big: int) -> str:
+        parts = [f"扫了 {seen:,} 个文件，够大的 {big} 个"]
+        rules = data.get("rules") or {}
+        if data.get("tail_filtered"):
+            parts.append(f"只看卷尾最后 {float(rules.get('tail_percent') or 0):g}%")
+        if data.get("unreadable"):
+            parts.append(f"{int(data['unreadable'])} 个读不到布局")
+        if not data.get("complete", True):
+            parts.append(str(data.get("note") or "扫描不完整"))
+        parts.append("队列会依次分析并搬运；需要清场（挪动别的文件）的会跳过")
+        return "；".join(parts)
+
+    # -- 队列 -------------------------------------------------------------
+
+    def _queue_prefix(self) -> str:
+        if not self._queue_active:
+            return ""
+        return f"队列 {min(self._queue_pos + 1, self._queue_total)}/{self._queue_total} · "
+
+    def _start_queue(self, paths: list[str], mount: str) -> None:
+        self._queue = list(paths)
+        self._queue_total = len(self._queue)
+        self._queue_pos = 0
+        self._queue_ok = 0
+        self._queue_skipped = []
+        self._queue_step = None
+        self._queue_abort = False
+        self._queue_active = True
+        if self._volume is None or self._volume.mount_point != mount:
+            # 没有位图就没有落点可算：先扫一遍（几百毫秒到几秒）。
+            self._queue_wait_scan = True
+            self.action_bar.set_status(
+                f"队列开始前先扫描 {mount}…", tone="dim", detail="读取卷位图"
+            )
+            self._scan_disk(mount)
+            return
+        self._queue_next()
+
+    def _queue_next(self) -> None:
+        if not self._queue_active:
+            return
+        if self._queue_abort or self._queue_pos >= self._queue_total:
+            self._queue_finish()
+            return
+        path = self._queue[self._queue_pos]
+        self.action_bar.set_status(
+            self._queue_prefix() + "读取文件布局",
+            tone="dim",
+            detail=os.path.basename(path),
+        )
+        self.action_bar.set_progress(None)
+        self._view = None
+        self._plan_extents = ()
+        self.preview.set_view(None)
+        self.map.set_plan(())
+        self.file_slot.set_file(None)
+        # 不走 _on_file_dropped：它会因为"已经是这个文件"提前返回，队列就卡住。
+        self._start_call("probe", {"path": path}, on_done=self._on_probed)
+
+    def _queue_after_analysis(self, view: AnalysisView) -> None:
+        """分析完不下结论，只记下"下一步做什么"，交给 worker 收尾时执行。
+
+        不能在这里直接 ``_start_move()``：此刻上一个 worker 还没发 finished，
+        ``_busy`` 仍是 True，新调用会被塞进只有一格的重试槽，和别的调用互相覆盖。
+        """
+        plan = view.plan
+        if plan is None:
+            attempt = view.attempts.get(view.chosen_tier)
+            reason = view.note or (attempt.reason if attempt is not None else "")
+            self._queue_step = ("skip", reason or "没有可行方案")
+        elif not plan.ops:
+            self._queue_step = ("skip", "本来就已经贴尾")
+        elif plan.blockers:
+            # 队列里不替用户决定"要不要挪别人的文件"。
+            self._queue_step = ("skip", f"要先挪走 {len(plan.blockers)} 个挡路文件")
+        else:
+            self._queue_step = ("move", "")
+
+    def _queue_advance(self, reason: str | None = None) -> None:
+        if not self._queue_active:
+            return
+        if reason is not None and self._queue_pos < self._queue_total:
+            name = os.path.basename(self._queue[self._queue_pos])
+            self._queue_skipped.append((name, reason))
+        self._queue_pos += 1
+        self._queue_next()
+
+    def _queue_finish(self) -> None:
+        total = self._queue_total
+        ok = self._queue_ok
+        skipped = self._queue_skipped
+        aborted = self._queue_abort
+        self._queue_active = False
+        self._queue = []
+        self._queue_step = None
+        self._queue_abort = False
+        self._queue_wait_scan = False
+        self._auto_analyze = False
+        self.action_bar.set_running(False)
+        self.action_bar.set_progress(None)
+        detail = ""
+        if skipped:
+            detail = "跳过：" + "、".join(f"{name}（{why}）" for name, why in skipped[:3])
+            if len(skipped) > 3:
+                detail += f" 等 {len(skipped)} 个"
+        if aborted:
+            self.action_bar.set_status(
+                f"队列已停止：完成 {ok} / {total}", tone="warn", detail=detail
+            )
+        elif skipped:
+            self.action_bar.set_status(
+                f"队列完成：{ok} 个已整理，{len(skipped)} 个跳过", tone="warn", detail=detail
+            )
+        else:
+            self.action_bar.set_status(
+                f"队列完成：{ok} 个文件已整理", tone="ok", detail=detail
+            )
+        self._refresh_primary()
 
     def _pick_file(self) -> None:
         if self._demo:
@@ -546,7 +729,7 @@ class MainWindow(QMainWindow):
             detail="点「分析」计算落点（需要管理员权限读取卷位图）",
         )
         self._refresh_primary()
-        if self._auto_analyze:
+        if self._auto_analyze or self._queue_active:
             self._auto_analyze = False
             self._analyze()
 
@@ -602,6 +785,10 @@ class MainWindow(QMainWindow):
         self._settings["volume"] = volume.mount_point
         save_settings(self._settings)
         self._refresh_primary()
+        if self._queue_active and self._queue_wait_scan:
+            # 队列在等这张位图：扫完立刻开工。
+            self._queue_wait_scan = False
+            self._queue_next()
 
     def _analyze(self) -> None:
         if self._file is None:
@@ -626,7 +813,11 @@ class MainWindow(QMainWindow):
     def _on_analyzed(self, op: str, data: dict) -> None:
         view = unpack_analysis(data["analysis"])
         self._apply_view(view)
-        self._auto_zoom(view)
+        if self._queue_active:
+            # 队列里不切文件区视图：每次分析都跳一次镜头会闪，而且下一步就搬了。
+            self._queue_after_analysis(view)
+        else:
+            self._auto_zoom(view)
 
     def _apply_view(self, view: AnalysisView) -> None:
         self._view = view
@@ -645,7 +836,7 @@ class MainWindow(QMainWindow):
         )
         self.preview.set_view(view)
         text, tone, detail = self._summary(view)
-        self.action_bar.set_status(text, tone=tone, detail=detail)
+        self.action_bar.set_status(self._queue_prefix() + text, tone=tone, detail=detail)
         self._refresh_primary()
 
     def _summary(self, view: AnalysisView) -> tuple[str, str, str]:
@@ -784,6 +975,15 @@ class MainWindow(QMainWindow):
         self._start_call("apply", {}, on_done=self._on_applied)
 
     def _on_stop(self) -> None:
+        if self._queue_active:
+            # 队列里"停止"= 当前这个文件搬完就收工，剩下的不再开始。
+            self._queue_abort = True
+            if not self._running and not self._busy:
+                self._queue_finish()
+                return
+            if not self._running:
+                self.action_bar.set_status("正在停止队列…", tone="warn")
+                return
         if not self._running:
             return
         session = self._session
@@ -841,12 +1041,23 @@ class MainWindow(QMainWindow):
             )
             self.action_bar.set_progress(0.0)
             self._view = None
-            QMessageBox.warning(
-                self,
-                "整理没有全部完成",
-                f"{report.get('message', '')}\n\n已完成 {report.get('ops_done', 0)}/"
-                f"{report.get('ops_total', 0)} 段。已完成的段保持有效。",
-            )
+            if not self._queue_active:
+                QMessageBox.warning(
+                    self,
+                    "整理没有全部完成",
+                    f"{report.get('message', '')}\n\n已完成 {report.get('ops_done', 0)}/"
+                    f"{report.get('ops_total', 0)} 段。已完成的段保持有效。",
+                )
+        if self._queue_active:
+            # 交给 worker 的 finished 去开下一个文件，别在 done 槽里抢跑。
+            if ok:
+                self._queue_ok += 1
+                self._queue_step = ("next", "")
+            else:
+                self._queue_step = (
+                    "next",
+                    f"搬运没完成：{report.get('label') or report.get('message') or '未知原因'}",
+                )
         self._refresh_primary()
 
     # ------------------------------------------------------------------
@@ -856,10 +1067,12 @@ class MainWindow(QMainWindow):
     def _on_event(self, event: dict) -> None:
         kind = event.get("event")
         if kind == "stage":
-            self.action_bar.set_status(str(event.get("text", "")), tone="dim")
+            self.action_bar.set_status(
+                self._queue_prefix() + str(event.get("text", "")), tone="dim"
+            )
         elif kind == "scan":
             self.action_bar.set_status(
-                "正在扫描卷上的文件…",
+                self._queue_prefix() + "正在扫描卷上的文件…",
                 tone="dim",
                 detail=f"已看 {int(event.get('seen', 0)):,} 个文件",
             )
@@ -871,7 +1084,7 @@ class MainWindow(QMainWindow):
             self.action_bar.set_progress(fraction)
             eta = float(event.get("eta_s") or 0)
             self.action_bar.set_status(
-                f"正在搬簇 {fraction * 100:.0f}%",
+                self._queue_prefix() + f"正在搬簇 {fraction * 100:.0f}%",
                 tone="text",
                 detail=(
                     f"{float(event.get('rate_mib_s') or 0):.0f} MiB/s · "
@@ -882,7 +1095,9 @@ class MainWindow(QMainWindow):
             index = int(event.get("index") or 0)
             total = int(event.get("total") or 0)
             role = "目标文件" if event.get("role") == "target" else "挡路文件"
-            self.action_bar.set_status(f"第 {index}/{total} 段 · {role}", tone="text")
+            self.action_bar.set_status(
+                self._queue_prefix() + f"第 {index}/{total} 段 · {role}", tone="text"
+            )
         elif kind == "op_done":
             self._on_op_done(event)
 
