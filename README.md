@@ -20,7 +20,7 @@ Windows · NTFS · Python 3.11+ · 界面 PySide6 · 内核零第三方依赖
    裸写已挂载的卷会覆盖 `$MFT` 指着的数据，损坏是"看起来成功了"那种。
 3. **清场档会搬动别的文件**，执行前有二次确认，并列出要动谁、动多少。
 
-> **当前状态（1.0.0C）**：分析、四档规划、执行前复核、进程间协议、界面全流程
+> **当前状态（1.0.0D）**：分析、四档规划、执行前复核、进程间协议、界面全流程
 > 均在合成卷与真实文件上验过；**真实 `FSCTL_MOVE_FILE` 仍未在管理员权限下跑过
 > 完整任务**（本机当前是普通用户）。第一次请在可丢弃的数据上试。
 
@@ -34,8 +34,14 @@ Windows · NTFS · Python 3.11+ · 界面 PySide6 · 内核零第三方依赖
 EndingDisk.exe（普通用户，有界面）
       │  命名管道：请求 → / 事件、响应 ←
       ▼
-EndingDisk-helper.exe（管理员，无界面）
+EndingDisk.exe --helper（管理员，无界面，同一个文件）
 ```
+
+**包里只有一个 exe**。执行层不是另一个文件，而是同一个 exe 以 ``--helper``
+参数再起一份 —— PyInstaller 的产物必须和 ``_internal`` 同级，多放几个 exe
+要么找不到运行时（挪进子目录就会报 "Failed to start embedded python
+interpreter!"），要么让用户点错（按名称排序 ``-cli`` / ``-helper`` 都排在
+``EndingDisk.exe`` 前面，双击它们表现为"没反应"）。
 
 * 界面进程**不需要管理员**：列盘、读文件布局、画图、点按钮都是普通权限。
 * 点「分析」时才用 UAC 拉起执行层，一次会话内复用；关掉界面时执行层自行退出
@@ -118,13 +124,12 @@ python packaging/build.py
 
 | 产物 | 说明 |
 | --- | --- |
-| `dist/EndingDisk/EndingDisk.exe` | 图形界面，双击即用（**普通权限**） |
-| `dist/EndingDisk/EndingDisk-helper.exe` | 执行层，由界面提权拉起（无窗口、无控制台） |
-| `dist/EndingDisk/EndingDisk-cli.exe` | 命令行 |
-| `dist/EndingDisk-1.0.0C-win64.zip` | 解包即用 |
+| `dist/EndingDisk/EndingDisk.exe` | 唯一入口：双击 = 界面；`--helper` = 执行层；子命令 = 命令行 |
+| `dist/EndingDisk-1.0.0D-win64.zip` | 解包即用 |
 | `dist/SHA256SUMS.txt` | 校验和 |
 
-脚本会自己验证版本号、三个 exe 能否启动、合成卷自检是否通过；任一项失败即中止。
+脚本会验证版本号、三种模式（界面 / `--helper` / 命令行）能否启动、合成卷自检、
+`_internal` 是否完整；任一项失败即中止。
 未做代码签名，首次运行有 SmartScreen 提示。
 
 ---
@@ -189,4 +194,4 @@ PYTHONPATH=src python scripts/shots.py    # 原生平台截图（中文不会变
 依赖只向下：`ui → daemon → core → win32`，三者共享 `contract`。内核不依赖 Qt。
 
 版本号：`pyproject.toml` 的 `version` 只写三段（PEP 440 合法），字母放
-`[tool.endingdisk].revision`，由代码拼成 `1.0.0C`。`tests/test_version.py` 盯着这件事。
+`[tool.endingdisk].revision`，由代码拼成 `1.0.0D`。`tests/test_version.py` 盯着这件事。

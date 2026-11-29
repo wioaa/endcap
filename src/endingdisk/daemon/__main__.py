@@ -9,41 +9,45 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import time
 import traceback
 from pathlib import Path
 
 from .. import __version__
+from ..applog import append
 
 __all__ = ["main", "log_path"]
 
 MAX_LOG_BYTES = 1024 * 1024
 
 
-def log_path() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(base) / "EndingDisk" / "helper.log"
+def log_path() -> Path | None:
+    """执行层日志的落点。可能为 ``None``（所有候选目录都不可写）。"""
+    from ..applog import log_dir
+
+    directory = log_dir()
+    return None if directory is None else directory / "helper.log"
 
 
 class _Log:
     def __init__(self, path: Path | None = None) -> None:
-        self.path = path or log_path()
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            if self.path.exists() and self.path.stat().st_size > MAX_LOG_BYTES:
-                self.path.unlink()
-        except OSError:
-            pass
+        self._path = path
 
     def __call__(self, text: str) -> None:
         line = f"{time.strftime('%H:%M:%S')} [helper] {text}\n"
-        try:
-            with open(self.path, "a", encoding="utf-8") as handle:
-                handle.write(line)
-        except OSError:
-            pass
+        if self._path is not None:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                if self._path.exists() and self._path.stat().st_size > MAX_LOG_BYTES:
+                    self._path.unlink()
+                with open(self._path, "a", encoding="utf-8") as handle:
+                    handle.write(line)
+                return
+            except OSError:
+                pass
+        # 没指定路径、或指定的写不了：交给统一的候选目录逻辑。
+        append("helper.log", line)
 
 
 def main(argv: list[str] | None = None) -> int:

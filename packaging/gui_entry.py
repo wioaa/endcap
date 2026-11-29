@@ -1,24 +1,65 @@
-"""GUI 打包入口。
+"""打包入口：一个 exe 兼任三个角色。
 
-同一个入口兼顾两件事：
+* 双击（无参数）—— 图形界面；
+* ``--helper`` —— 提权后的执行层，无窗口；
+* 其余子命令（``probe`` / ``plan`` / ``volumes`` / ``selftest`` …）—— 命令行。
 
-* 正常启动 —— 开界面；
-* 带 ``--helper`` 启动 —— 这一份 exe 当执行层用（提权后的无界面进程）。
+**为什么只打一个 exe**：PyInstaller 的 onedir 产物，可执行文件必须和
+``_internal`` 同级 —— 把 helper 放进 ``bin/`` 后它找不到 ``_internal``，直接弹
+"Failed to start embedded python interpreter!" 然后阻塞等待点击。而把三个 exe
+平铺在根目录，用户又很容易点到 ``EndingDisk-cli.exe`` 或 ``EndingDisk-helper.exe``
+（按名称排序它们都排在 ``EndingDisk.exe`` 前面），表现就是"双击没反应"。
 
-有独立的 ``EndingDisk-helper.exe`` 时走那个；没有时靠 ``--helper`` 兜底，
-所以包里少一个文件也不会变成"点了没反应"。
+一个 exe + 一份 ``_internal``，两个问题一起消失。
 """
 
 from __future__ import annotations
 
 import sys
 
-if __name__ == "__main__":
-    argv = sys.argv[1:]
+#: 走命令行的子命令。其它任何参数都按"启动界面"处理 —— 双击时 argv 是空的。
+CLI_COMMANDS = {"gui", "volumes", "probe", "plan", "apply", "demo", "selftest"}
+CLI_FLAGS = {"--version", "-V", "-h", "--help"}
+
+
+def _fatal(exc: BaseException) -> int:
+    """留下证据 + 告诉用户去哪看。它自己再失败也不能把异常抛出去。"""
+    path = ""
+    try:
+        from endingdisk.applog import write_crash
+
+        path = str(write_crash(exc))
+    except Exception:
+        pass
+    try:
+        import ctypes
+
+        text = f"启动失败：{type(exc).__name__}: {exc}"
+        if path:
+            text += f"\n\n详细信息已写入：\n{path}"
+        ctypes.windll.user32.MessageBoxW(None, text, "EndingDisk 无法启动", 0x10)
+    except Exception:
+        pass
+    return 1
+
+
+def _dispatch(argv: list[str]) -> int:
     if argv and argv[0] == "--helper":
         from endingdisk.daemon.__main__ import main as helper_main
 
-        raise SystemExit(helper_main(argv[1:]))
+        return helper_main(argv[1:])
     from endingdisk.cli import main
 
-    raise SystemExit(main(["gui"]))
+    if argv and (argv[0] in CLI_COMMANDS or argv[0] in CLI_FLAGS):
+        return main(argv)
+    return main(["gui"])
+
+
+if __name__ == "__main__":
+    try:
+        code = _dispatch(sys.argv[1:])
+    except SystemExit:
+        raise
+    except BaseException as exc:  # 启动期任何异常都要留痕
+        code = _fatal(exc)
+    raise SystemExit(code)

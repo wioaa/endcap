@@ -8,8 +8,10 @@ import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from .theme import DARK, apply_theme
+from .. import __version__
+from ..applog import write as log
 from .main_window import MainWindow
+from .theme import DARK, apply_theme
 
 __all__ = ["run_gui"]
 
@@ -21,12 +23,14 @@ def run_gui(
     demo_delay: float = 0.12,
     shot_delay: int | None = None,
 ) -> int:
+    log(f"启动 v{__version__} frozen={getattr(sys, 'frozen', False)} demo={demo}")
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("EndingDisk")
     apply_theme(app, DARK)
     window = MainWindow(demo=demo, demo_delay=demo_delay)
     window.show()
+    log("窗口已显示")
     if demo and script:
         window.run_demo_script(move=script in ("move", "done"))
     if shot:
@@ -40,4 +44,6 @@ def run_gui(
             app.quit()
 
         QTimer.singleShot(delay, grab)
-    return app.exec()
+    code = app.exec()
+    log(f"退出 code={code}")
+    return code

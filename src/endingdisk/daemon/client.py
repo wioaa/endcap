@@ -64,11 +64,9 @@ def helper_command(
     if client_sid:
         args += f' --client-sid "{client_sid}"'
     if getattr(sys, "frozen", False):
-        folder = os.path.dirname(sys.executable)
-        helper = os.path.join(folder, "EndingDisk-helper.exe")
-        if os.path.exists(helper):
-            return helper, args
-        # 没带独立 helper 的旧包：同一个 exe 用 --helper 进执行层模式。
+        # 打包后只有一个 exe：执行层由它自己以 --helper 模式再起一份。
+        # 不能把 helper 单独放进子目录 —— onedir 产物必须和 _internal 同级，
+        # 挪走就找不到运行时，弹 "Failed to start embedded python interpreter!"。
         return sys.executable, "--helper " + args
     exe = sys.executable
     pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")

@@ -158,27 +158,15 @@ def build() -> Path:
         "--paths", str(ROOT / "src"),
         "--distpath", str(DIST), "--workpath", str(BUILD),
     ]
+    # 只打一个 exe：界面、执行层（--helper）、命令行都走它。
+    # 平铺三个 exe 时用户会点到 cli/helper（按名排序都在前面，"双击没反应"）；
+    # 而把 helper 挪进子目录又会找不到同级的 _internal。一个 exe 两头都躲开。
     run(common + [
         "--windowed", "--name", APP_NAME, "--icon", str(ICON),
         "--version-file", str(VERSION_FILE), str(ROOT / "packaging" / "gui_entry.py"),
     ])
-    run(common + [
-        # 执行层不能带控制台：提权启动时弹一个黑框会盖住界面。
-        "--windowed", "--name", f"{APP_NAME}-helper", "--icon", str(ICON),
-        "--version-file", str(VERSION_FILE), str(ROOT / "packaging" / "helper_entry.py"),
-    ])
-    run(common + [
-        "--console", "--name", f"{APP_NAME}-cli", "--icon", str(ICON),
-        "--version-file", str(VERSION_FILE), str(ROOT / "packaging" / "cli_entry.py"),
-    ])
 
     gui_dir = DIST / APP_NAME
-    for name in (f"{APP_NAME}-cli", f"{APP_NAME}-helper"):
-        src = DIST / name / f"{name}.exe"
-        if src.exists():
-            shutil.copy2(src, gui_dir / src.name)
-            shutil.rmtree(DIST / name, ignore_errors=True)
-
     verify(gui_dir)
 
     zip_path = DIST / f"{APP_NAME}-{__version__}-win64.zip"
@@ -186,17 +174,17 @@ def build() -> Path:
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(gui_dir.rglob("*")):
-            if path.is_file():
-                zf.write(path, path.relative_to(DIST))
+            if not path.is_file():
+                continue
+            # 运行期日志会落在 exe 同目录（%LOCALAPPDATA% 不可写时的回退位置），
+            # 别把开发机的日志打进发行包。
+            if path.suffix == ".log":
+                continue
+            zf.write(path, path.relative_to(DIST))
 
     sums = DIST / "SHA256SUMS.txt"
     lines = []
-    for path in (
-        gui_dir / f"{APP_NAME}.exe",
-        gui_dir / f"{APP_NAME}-helper.exe",
-        gui_dir / f"{APP_NAME}-cli.exe",
-        zip_path,
-    ):
+    for path in (gui_dir / f"{APP_NAME}.exe", zip_path):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         lines.append(f"{digest}  {path.relative_to(DIST).as_posix()}")
     sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -205,26 +193,29 @@ def build() -> Path:
 
 
 def verify(gui_dir: Path) -> None:
-    cli = gui_dir / f"{APP_NAME}-cli.exe"
-    if not cli.exists():
-        raise SystemExit("产物里没有 CLI exe")
-    helper = gui_dir / f"{APP_NAME}-helper.exe"
-    if not helper.exists():
-        raise SystemExit("产物里没有执行层 exe")
-    probe = subprocess.run([str(helper), "--version"], capture_output=True, text=True, timeout=120)
-    if probe.returncode != 0 or "helper" not in (probe.stdout or ""):
-        raise SystemExit(f"执行层 exe 自检失败：{probe.returncode} {(probe.stdout or '')[-300:]}")
-    print("✓ helper --version")
-    for args, expect in ((["--version"], __version__), (["selftest"], "[PASS]")):
-        proc = subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=180)
+    exe = gui_dir / f"{APP_NAME}.exe"
+    if not exe.exists():
+        raise SystemExit(f"产物里没有 exe：{exe}")
+    # 根目录只该有一个 exe。多出来的会排在它前面，用户很容易点错。
+    strays = [p.name for p in gui_dir.glob("*.exe") if p.name != exe.name]
+    if strays:
+        raise SystemExit(f"根目录不该有其它 exe（会让人点错）：{', '.join(strays)}")
+
+    # 三种模式都要自检：界面 / 执行层 / 命令行共用同一个 exe。
+    for args, expect in (
+        (["--version"], __version__),
+        (["selftest"], "[PASS]"),
+        (["--helper", "--version"], "helper"),
+    ):
+        proc = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=120)
         blob = (proc.stdout or "") + (proc.stderr or "")
         if proc.returncode != 0 or expect not in blob:
             raise SystemExit(
                 f"产物自检失败：{args} → 退出码 {proc.returncode}\n{blob[-800:]}"
             )
-        print(f"✓ {args[0]}：{expect}")
+        print(f"✓ {' '.join(args)}")
+
     # 单文件 exe 3~20MB 是正常的；明显偏小说明打包内容不对
-    exe = gui_dir / f"{APP_NAME}.exe"
     if exe.stat().st_size < 1024 * 1024:
         raise SystemExit(f"GUI exe 太小（{exe.stat().st_size} 字节），打包不完整")
 
