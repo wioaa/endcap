@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """用户配置：JSON，不用 QSettings。
 
 QSettings 写注册表：看不见、拷不走、贴不进 issue。JSON 放在

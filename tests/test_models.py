@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """契约层测试：单位、区间合并、派生指标。"""
 
 from __future__ import annotations

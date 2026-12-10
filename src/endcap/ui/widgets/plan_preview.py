@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """整理前后对比条。
 
 这张图的职责只有一句话：**让「变好」可以被看见**。

@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "endcap"
 version = "1.1.0"
 description = "把一个大文件搬到卷尾并压成连续段"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 dependencies = []
 
@@ -26,7 +28,7 @@ where = ["src"]
 # 小版本字母放这里，由 endcap/__init__.py 拼成 1.1.0B 对外展示。
 # `1.1.0B` 不是合法 PEP 440，放进 version 字段 pip 会直接拒绝。
 [tool.endcap]
-revision = "C"
+revision = "D"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

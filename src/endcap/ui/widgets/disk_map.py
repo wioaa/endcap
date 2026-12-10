@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """整盘簇地图 —— 界面的主角。
 
 为什么这张图值得单独一个控件：碎片整理软件的全部说服力都在"形状"上。

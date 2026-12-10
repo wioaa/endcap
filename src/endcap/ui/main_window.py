@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """主窗口：一块盘、一个文件、一张地图、一个按钮。
 
 布局是照着碎片整理软件来的，因为那套布局解决的问题和这里一样：用户要

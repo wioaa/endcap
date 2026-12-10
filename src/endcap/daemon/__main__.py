@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """执行层入口：``Endcap-helper.exe --pipe <名> --token <串> --parent <PID>``。
 
 它没有界面，也不该有：所有交互都在用户态那个进程里。这里的职责只有

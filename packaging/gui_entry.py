@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """打包入口：一个 exe 兼任三个角色。
 
 * 双击（无参数）—— 图形界面；

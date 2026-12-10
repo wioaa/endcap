@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """自由空间索引测试。这里的每个断言都对应一次"目标区选错"的可能。"""
 
 from __future__ import annotations

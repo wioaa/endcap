@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """文件探测：一个文件在盘上到底占哪些簇。
 
 只需要文件句柄，不需要管理员：``FSCTL_GET_RETRIEVAL_POINTERS`` 要的是

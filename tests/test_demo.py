@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """演示场景与内存执行器：端到端验"137 段 → 1 段贴尾"。"""
 
 from __future__ import annotations

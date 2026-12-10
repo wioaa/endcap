@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """卷位图 → 空闲区间 / 占用采样。"""
 
 from __future__ import annotations

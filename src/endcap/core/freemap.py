@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """自由空间索引与区间集合。
 
 规划只需要回答四个问题，全部围绕"这一段是不是空的"：

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """显示格式化：单位换算不能差 1024 倍。"""
 
 from __future__ import annotations

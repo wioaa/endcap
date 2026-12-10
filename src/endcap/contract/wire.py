@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """界面与执行层之间的数据格式：帧编码 + 模型编解码。
 
 为什么要把编解码单独放一层：执行层（管理员）与界面层（普通用户）是两个

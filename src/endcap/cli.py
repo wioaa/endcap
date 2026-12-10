@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """命令行入口。
 
 CLI 与界面走**同一条内核路径**：``Analyzer`` → ``make_plan`` → ``Executor``。

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """命名管道端到端：握手、请求、事件、拒绝、退出。
 
 用的是**真的**命名管道（不是内存替身），因为最容易出错的恰恰是系统调用那层：

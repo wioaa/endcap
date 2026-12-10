@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """卷位图 → 空闲区间。
 
 NTFS 的 ``$Bitmap`` 语义：1 = 已分配，0 = 空闲。``FSCTL_GET_VOLUME_BITMAP``

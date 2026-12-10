@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """自动找候选：规则对话框（大小门槛 + 可选的尾区过滤 + 处理顺序）。
 
 为什么是一个对话框而不是常驻面板：这是一次性决策 —— 选完就交给主窗口去扫，

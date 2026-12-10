@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """Win32 薄封装：卷枚举、文件簇映射、簇搬运、卷位图。
 
 这一层只做系统调用，不含任何规划逻辑。所有 ``ctypes`` 结构都显式声明

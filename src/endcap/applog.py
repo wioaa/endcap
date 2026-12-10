@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """运行期日志：界面与执行层共用一套落盘策略。
 
 `--windowed` 打包出来的程序没有控制台，Python 的 traceback 会直接消失 ——

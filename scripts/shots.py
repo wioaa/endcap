@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """界面截图（视觉评审与文档用）。
 
 **必须用原生平台**：offscreen 后端缺 CJK 字体，中文会变成方块。所以这个

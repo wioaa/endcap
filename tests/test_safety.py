@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """准入判定：不该动的文件在分析前就要被拦下，而不是搬到一半才发现。"""
 
 from __future__ import annotations

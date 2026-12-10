@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """界面冒烟：真实 MainWindow + 演示会话，走通"扫描 → 选文件 → 分析 → 换档 → 搬运"。
 
 不截图、不依赖显示器（``QT_QPA_PLATFORM=offscreen``）。这里断言的是

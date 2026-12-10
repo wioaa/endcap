@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """自动找的两个对话框：规则开关的可见状态、候选队列的顺序与选择。
 
 这里断言的是**行为**而不是像素：开关关掉时百分比输入框必须真的禁用（用户要能

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """配置读写：坏文件要备份，单个坏字段不能拖掉全部设置。"""
 
 from __future__ import annotations

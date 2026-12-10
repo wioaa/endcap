@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """界面与执行层之间的三种连接方式。
 
 它们的接口完全一样：``call(op, payload, emit) -> dict``，返回的都是

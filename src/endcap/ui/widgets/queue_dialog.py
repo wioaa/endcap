@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """候选队列：确认要搬哪些、按什么顺序搬。
 
 自动找的结果不是「一个最佳文件」，而是一张清单。让用户看见清单、能改顺序、

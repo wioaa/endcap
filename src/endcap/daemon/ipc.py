@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """进程间传输：命名管道 + 帧收发。
 
 为什么用命名管道而不是 socket / 文件：

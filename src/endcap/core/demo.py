@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """演示场景：一块合成卷 + 一个碎成 137 段的大文件。
 
 用途有两个，都不是"做个好看的假数据"：

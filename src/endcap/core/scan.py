@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """卷尾挡路文件扫描（清场档专用）。
 
 清场档要知道"卷尾那 n 个簇现在被谁占着"。NTFS 的 ``$MFT`` 能秒级回答，

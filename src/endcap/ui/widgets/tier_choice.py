@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """档位选择：一排分段控件，每段直接写结果。
 
 旧版是 2×2 卡片 + 一段说明文字，用户要先读完才知道「紧凑」是什么。现在每

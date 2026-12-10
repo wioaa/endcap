@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """帧协议与模型编解码。
 
 这一层出错的后果是"界面显示的和执行层算的不是一回事"，所以正反两个方向

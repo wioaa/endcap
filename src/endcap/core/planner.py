@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """四档规整策略：把「这个文件现在在哪」变成「搬到哪、分几次搬」。
 
 档位不是力度，是**接受什么代价**（见 :class:`~endcap.contract.models.Tier`）：

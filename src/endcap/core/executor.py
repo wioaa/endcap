@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """执行器：按计划逐段调用 ``FSCTL_MOVE_FILE``。
 
 四条不许破的规矩（每条都对应一种能写坏数据的方式）：

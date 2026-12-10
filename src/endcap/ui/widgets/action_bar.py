@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """底栏：进度 + 一个会变的主按钮。
 
 碎片整理软件的主按钮是有状态的：没扫盘时是「扫描磁盘」，选了文件是

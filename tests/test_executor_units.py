@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """执行器里两个纯函数：搬之前的"整段已分配"判定与搬之后的落点复核。"""
 
 from __future__ import annotations

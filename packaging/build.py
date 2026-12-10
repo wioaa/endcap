@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """封包：图标 → 版本资源 → **一个** exe → zip → 校验和。
 
 产物：
 
     dist/Endcap/Endcap.exe          双击 = 图形界面；``--helper`` = 执行层；子命令 = 命令行
+    dist/Endcap/LICENSE             整体许可证（GPL-3.0-or-later）
+    dist/Endcap/THIRD_PARTY_NOTICES.md   Qt/PySide6 等第三方声明
     dist/Endcap-<ver>-win64.zip     解包即用
     dist/SHA256SUMS.txt
 
@@ -34,6 +39,7 @@ DIST = Path(os.environ.get("ENDCAP_DIST") or ROOT / "dist")
 BUILD = Path(os.environ.get("ENDCAP_BUILD") or ROOT / "build")
 ICON = ROOT / "packaging" / "endcap.ico"
 VERSION_FILE = BUILD / "version_info.txt"
+NOTICES = (ROOT / "LICENSE", ROOT / "THIRD_PARTY_NOTICES.md")
 
 
 def running_images() -> list[str]:
@@ -138,6 +144,22 @@ def write_version_file() -> None:
     )
 
 
+def copy_notices(gui_dir: Path) -> None:
+    """把许可证与第三方声明放进发行包根目录。
+
+    GPL-3.0 的分发义务、Qt/PySide6 的 LGPL-3.0 通知义务都落在这两个文件上，
+    缺了就不算一个可再分发的包。放在 exe 同级，解包第一眼就能看到。
+    """
+    for src in NOTICES:
+        if not src.is_file():
+            raise SystemExit(f"缺少 {src.name}：发行包必须附带许可证与第三方声明")
+        dst = gui_dir / src.name
+        shutil.copyfile(src, dst)
+        if dst.stat().st_size != src.stat().st_size:
+            raise SystemExit(f"{src.name} 复制不完整")
+    print(f"· 许可证与第三方声明：{'、'.join(src.name for src in NOTICES)}")
+
+
 def run(cmd: list[str]) -> None:
     print("·", " ".join(cmd))
     result = subprocess.run(cmd, cwd=str(ROOT))
@@ -172,6 +194,7 @@ def build() -> Path:
 
     gui_dir = DIST / APP_NAME
     verify(gui_dir)
+    copy_notices(gui_dir)
 
     zip_path = DIST / f"{APP_NAME}-{__version__}-win64.zip"
     if zip_path.exists():

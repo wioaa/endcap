@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """分析与预演：把「选一个文件」变成「四档方案 + 一个建议」。
 
 这一层是内核里唯一同时接触设备与规划的模块。它不碰 Qt，界面通过回调

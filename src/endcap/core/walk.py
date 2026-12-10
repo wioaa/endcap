@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """整卷目录遍历：产出所有普通文件。
 
 清场扫描（``scan.py``）和自动找候选（``finder.py``）都要走一遍整卷，**规则必须

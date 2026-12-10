@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """小标签（胶囊）。
 
 只有这一种：带圆角底色的短文本，用来标版本号、执行层状态、演示模式。

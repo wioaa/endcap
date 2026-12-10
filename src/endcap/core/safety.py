@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """保护层：哪些文件不许碰。
 
 单文件工具的诱惑是"用户自己选的，肯定没问题"。但用户完全可能选到

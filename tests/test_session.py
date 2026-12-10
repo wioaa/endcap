@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """执行层会话：在不碰真实磁盘的前提下走完 scan → map → analyze → tier → apply。
 
 手法是把三个外部依赖换掉：

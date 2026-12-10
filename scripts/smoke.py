@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """无头冒烟：装配真实 MainWindow，走完「扫描 → 选文件 → 分析 → 换档 → 搬运」。
 
 pytest 里的界面用例只到"出方案"；这里再往下走一步，确认**执行路径**能

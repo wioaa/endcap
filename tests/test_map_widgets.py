@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """地图与对比条：区间命中、搬运中的区间运算、绘制不崩。
 
 这些是"看起来对不对"的底层：``_Spans.hits`` 判错会让整格颜色错位，``_subtract``

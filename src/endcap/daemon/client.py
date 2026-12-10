@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """界面侧的客户端：连接执行层、发请求、收进度。
 
 一次只有一个请求在飞（单文件工具，任务天然串行），所以协议不需要多路复用：

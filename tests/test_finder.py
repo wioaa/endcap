@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """自动找候选：规则筛选、排名、取消与超时。
 
 真实走卷的部分（找文件、查簇映射）在这里用替身：``_last_end`` 换成脚本化的

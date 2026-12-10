@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """盘符条：一排可点的磁盘卡。
 
 为什么不用下拉框：碎片整理软件的第一眼应该是"这台机器有几块盘、哪块快满

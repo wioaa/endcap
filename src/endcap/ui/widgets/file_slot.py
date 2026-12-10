@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """目标文件槽：一行搞定「选文件 + 看它有多碎」。
 
 拖放直接在整行生效。以前那种大方块拖放区占了一整列，实际用起来只会

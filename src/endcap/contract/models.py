@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """契约层：内核与界面共享的全部数据模型。
 
 三条约束（照抄旧项目踩出来的结论）：

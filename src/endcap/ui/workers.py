@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """后台调用：把一次 ``session.call`` 放到线程里跑。
 
 界面线程从不直接调执行层 —— 一次分析可能两分钟，一次搬簇可能半小时。

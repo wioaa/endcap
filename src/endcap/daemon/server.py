@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """执行层服务端：两条单向管道、一个会话、一次一个任务。
 
 **为什么是两条管道**：同步（非 OVERLAPPED）句柄上的 I/O 是串行的 —— 一个

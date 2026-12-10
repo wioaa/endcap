@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """版本号一致性：pyproject 与代码里的常量必须说的是同一件事。"""
 
 from __future__ import annotations

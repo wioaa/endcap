@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """卷枚举与探测。
 
 只读探测不需要管理员：盘符列表、文件系统、容量都能拿到，普通权限下界面

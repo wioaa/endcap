@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """分析编排：注入合成位图，验证"探测 → 规划 → 选档"的接线。"""
 
 from __future__ import annotations

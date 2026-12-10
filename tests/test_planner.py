@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """规划器测试：四档的可行边界、取舍顺序、执行前自检。
 
 合成卷用 1 MiB 簇：所有数字都能手算，断言里不出现"大约"。

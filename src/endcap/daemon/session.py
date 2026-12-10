@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 wioaa. 完整条款见 LICENSE。
+
 """执行层的会话状态机：一次连接内的盘、文件、分析与计划。
 
 这一层刻意与"怎么通信"无关 —— 它只接受 ``(op, payload, emit)``，返回纯
